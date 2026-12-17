@@ -1,0 +1,690 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Windows.Forms;
+
+namespace QuietScreen
+{
+    /// <summary>定时页：黑屏 / 关机 + 时/分/秒 滚轮 + 到点后 + 开始按钮。</summary>
+    sealed class TimerPage : Page
+    {
+        public override string Title { get { return "定时"; } }
+
+        // 滚轮状态
+        readonly double[] pos = new double[3];
+        readonly double[] vel = new double[3];
+        readonly double[] target = new double[3];
+        readonly bool[] targetOn = new bool[3];
+        int dragCol = -1;
+        PointF dragOrigin;
+        double dragPos0;
+        int editCol = -1;
+        string editBuf = "";
+        bool caretOn;
+        DateTime caretStamp = DateTime.MinValue;
+        DateTime lastClickStamp = DateTime.MinValue;
+        int lastClickCol = -1;
+
+        // 运行状态
+        public bool Running;
+        DateTime deadline;
+        int lastSec = -1;
+        string error;
+        DateTime errorStamp = DateTime.MinValue;
+        float shakeOff;
+
+        // 布局
+        RectangleF rSeg, rCard, rHint, rAfter, rAfterSeg, rCta, rStatus;
+        float rowH;
+
+        float hoverSeg0, hoverSeg1, hoverCta, hoverAfter;
+        float pressCta;
+        CountdownWindow cd;
+
+        public TimerPage()
+        {
+            pos[0] = AppState.H; pos[1] = AppState.M; pos[2] = AppState.S;
+        }
+
+        public override void Layout()
+        {
+            RectangleF v = Host.View;
+            float w = v.Width;
+            float cx = v.X + w / 2f;
+
+            float segW = Math.Min(Dpi.F(240), w);
+            rSeg = new RectangleF(cx - segW / 2f, v.Y + Dpi.F(6), segW, Dpi.F(34));
+
+            rCard = new RectangleF(v.X, rSeg.Bottom + Dpi.F(14), w, Dpi.F(Host.Expanded ? 262 : 246));
+            rowH = Dpi.F(Host.Expanded ? 50 : 46);
+
+            rHint = new RectangleF(v.X, rCard.Bottom + Dpi.F(8), w, Dpi.F(16));
+
+            float afterW = Math.Min(Dpi.F(120), w * 0.4f);
+            rAfter = new RectangleF(v.X + Dpi.F(4), rHint.Bottom + Dpi.F(16), w - Dpi.F(8), Dpi.F(30));
+            rAfterSeg = new RectangleF(rAfter.Right - afterW, rAfter.Y + Dpi.F(1), afterW, Dpi.F(28));
+
+            float ctaW = Host.Expanded ? Math.Min(Dpi.F(520), w) : w;
+            float ctaH = Dpi.F(Host.Expanded ? 56 : 50);
+            rCta = new RectangleF(cx - ctaW / 2f, v.Bottom - ctaH - Dpi.F(26), ctaW, ctaH);
+            rStatus = new RectangleF(v.X, rCta.Bottom + Dpi.F(9), w, Dpi.F(18));
+        }
+
+        public override void OnShow()
+        {
+            Layout();
+        }
+
+        public override void Draw(Graphics g, RectangleF view)
+        {
+            DrawSeg(g);
+            DrawWheel(g);
+            DrawHint(g);
+            DrawAfter(g);
+            DrawCta(g);
+            DrawStatus(g);
+        }
+
+        // ---------------- 分段 ----------------
+        void DrawSeg(Graphics g)
+        {
+            Skin.Seg(g, rSeg, new string[] { "黑屏", "关机" }, AppState.Mode, AppState.Mode == 1);
+        }
+
+        // ---------------- 滚轮 ----------------
+        void DrawWheel(Graphics g)
+        {
+            RectangleF card = rCard;
+            card.X += shakeOff;
+
+            Skin.CardBox(g, card, Dpi.F(16));
+
+            float cy = card.Y + card.Height / 2f;
+            float colW = card.Width / 3f;
+
+            GraphicsState st = g.Save();
+            using (GraphicsPath clip = Theme.Round(card, Dpi.F(16)))
+                g.SetClip(clip);
+
+            // 中央高亮
+            RectangleF pill = new RectangleF(card.X + Dpi.F(12), cy - rowH / 2f + Dpi.F(2),
+                                             card.Width - Dpi.F(24), rowH - Dpi.F(4));
+            Theme.Fill(g, pill, Dpi.F(14), Skin.AccSel);
+
+            for (int c = 0; c < 3; c++)
+            {
+                // 倒计时期间表盘直接显示「剩余」，跟按钮、悬浮窗是同一个数；
+                // 否则表盘停在设定值、按钮在走，看起来就像对不上。
+                double p;
+                if (Running)
+                {
+                    int rem = Remaining();
+                    p = c == 0 ? rem / 3600 : (c == 1 ? (rem % 3600) / 60 : rem % 60);
+                }
+                else p = pos[c];
+                int center = (int)Math.Floor(p + 0.5);
+                double frac = p - center;
+                float ccx = card.X + colW * (c + 0.5f) + shakeOff;
+
+                for (int k = -3; k <= 3; k++)
+                {
+                    double t = k - frac;
+                    double ad = Math.Abs(t);
+                    if (ad > 2.8) continue;
+
+                    int val = Mod(center + k, c == 0 ? 24 : 60);
+                    float y = cy + (float)t * rowH;
+                    int alpha = (int)(255.0 * Math.Max(0.0, 1.0 - ad / 2.35));
+                    if (alpha < 4) continue;
+                    float scale = (float)(1.0 - 0.27 * Math.Min(ad, 1.0)
+                                        - 0.16 * Math.Max(0.0, Math.Min(ad - 1.0, 1.0)));
+
+                    GraphicsState gs = g.Save();
+                    g.TranslateTransform(ccx, y);
+                    g.ScaleTransform(scale, scale);
+
+                    bool editing = (editCol == c) && ad < 0.5;
+                    if (editing)
+                    {
+                        string shown = editBuf.Length > 0 ? editBuf : val.ToString("00");
+                        Font fe = Skin.NumB(Dpi.F(34));
+                        SizeF sz = g.MeasureString(shown, fe, 400, StringFormat.GenericTypographic);
+                        Skin.TextC(g, shown, fe, Skin.Ink,
+                            new RectangleF(-Dpi.F(90), -rowH / 2f, Dpi.F(180), rowH));
+                        if (caretOn)
+                        {
+                            using (SolidBrush b = new SolidBrush(Skin.Acc1))
+                                g.FillRectangle(b, sz.Width / 2f + Dpi.F(2), -Dpi.F(11), Dpi.F(1.8f), Dpi.F(22));
+                        }
+                    }
+                    else
+                    {
+                        string s = val.ToString("00");
+                        Font fn = Skin.NumB(Dpi.F(Host.Expanded ? 42 : 36));
+                        Skin.TextC(g, s, fn, Color.FromArgb(alpha, Skin.Ink),
+                            new RectangleF(-Dpi.F(90), -rowH / 2f - Dpi.F(1f), Dpi.F(180), rowH));
+
+                        if (ad < 0.55)
+                        {
+                            float hw = g.MeasureString(s, fn, 400, StringFormat.GenericTypographic).Width / 2f;
+                            int ua = (int)(255 * (1 - ad / 0.55));
+                            Skin.TextL(g, Units[c], Skin.F(12f), Color.FromArgb(ua, Skin.Ink3),
+                                new RectangleF(hw + Dpi.F(5), -rowH / 2f, Dpi.F(40), rowH));
+                        }
+                    }
+                    g.Restore(gs);
+                }
+            }
+
+            // 上下渐隐
+            float fadeH = Dpi.F(38);
+            Color c0 = Color.FromArgb(0, Skin.Card.R, Skin.Card.G, Skin.Card.B);
+            RectangleF ftop = new RectangleF(card.X, card.Y, card.Width, fadeH);
+            using (LinearGradientBrush b = new LinearGradientBrush(
+                new RectangleF(ftop.X, ftop.Y, ftop.Width, Math.Max(ftop.Height, 2)), Skin.Card, c0, 90f))
+                g.FillRectangle(b, ftop);
+            RectangleF fbot = new RectangleF(card.X, card.Bottom - fadeH, card.Width, fadeH);
+            using (LinearGradientBrush b = new LinearGradientBrush(
+                new RectangleF(fbot.X, fbot.Y, fbot.Width, Math.Max(fbot.Height, 2)), c0, Skin.Card, 90f))
+                g.FillRectangle(b, fbot);
+
+            g.Restore(st);
+        }
+
+        static readonly string[] Units = new string[] { "时", "分", "秒" };
+
+        static int Mod(int a, int n)
+        {
+            int r = a % n;
+            return r < 0 ? r + n : r;
+        }
+
+        void DrawHint(Graphics g)
+        {
+            if (error != null)
+            {
+                Skin.TextC(g, error, Skin.F(12f), Skin.Red, rHint);
+                return;
+            }
+            if (Running)
+            {
+                Skin.TextC(g, "倒计时进行中 · 点下方按钮可取消", Skin.F(11.5f), Skin.Ink3, rHint);
+                return;
+            }
+            Skin.TextC(g, "双击数字可直接键入 · 拖动或滚动调节 · 滚动首尾相连",
+                Skin.F(11.5f), Skin.Ink3, rHint);
+        }
+
+        void DrawAfter(Graphics g)
+        {
+            bool dim = AppState.Mode == 1;
+            int a = dim ? 120 : 255;
+
+            Color ic = Color.FromArgb(a, Skin.Ink2);
+            Ico.Draw(g, "lock", new RectangleF(rAfter.X + Dpi.F(2), rAfter.Y + Dpi.F(7), Dpi.F(16), Dpi.F(16)), ic, Dpi.F(1.6f));
+            Skin.TextL(g, "到点后", Skin.F(13f), Color.FromArgb(a, Skin.Ink),
+                new RectangleF(rAfter.X + Dpi.F(26), rAfter.Y, Dpi.F(120), rAfter.Height));
+
+            if (dim)
+            {
+                Skin.TextL(g, "关机模式无需设置", Skin.F(11.5f), Color.FromArgb(150, Skin.Ink3),
+                    new RectangleF(rAfter.X + Dpi.F(90), rAfter.Y, Dpi.F(160), rAfter.Height));
+                return;
+            }
+            Skin.Seg(g, rAfterSeg, new string[] { "锁屏", "防窥" }, AppState.After, false);
+        }
+
+        void DrawCta(Graphics g)
+        {
+            RectangleF r = rCta;
+            float push = pressCta * Dpi.F(1.5f);
+            r.Y += push;
+
+            Color c1 = Skin.Acc1, c2 = Skin.Acc2;
+            if (hoverCta > 0.01f)
+            {
+                c1 = Theme.Mix(c1, Color.White, 0.12f * hoverCta);
+                c2 = Theme.Mix(c2, Color.White, 0.12f * hoverCta);
+            }
+
+            Theme.Shadow(g, r, Dpi.F(16), Skin.Night > .5f ? 90 : 60, Dpi.F(4));
+            using (GraphicsPath p = Theme.Round(r, Dpi.F(16)))
+            using (LinearGradientBrush b = new LinearGradientBrush(
+                new RectangleF(r.X, r.Y, Math.Max(r.Width, 2), Math.Max(r.Height, 2)), c1, c2, 25f))
+                g.FillPath(b, p);
+
+            string label;
+            if (Running)
+            {
+                int rem = Remaining();
+                label = "取消倒计时 · " + (rem / 60).ToString("00") + ":" + (rem % 60).ToString("00");
+            }
+            else label = AppState.Mode == 1 ? "开始倒计时 · 关机" : "开始倒计时 · 黑屏";
+
+            Skin.TextC(g, label, Skin.FB(15.5f), Color.White, r);
+        }
+
+        void DrawStatus(Graphics g)
+        {
+            float cx = rStatus.X + rStatus.Width / 2f;
+            string s;
+            Color dot;
+            if (Running)
+            {
+                s = "倒计时中 · " + (AppState.Mode == 1 ? "到点关机" : (AppState.After == 0 ? "到点锁屏" : "到点防窥"));
+                dot = Skin.Acc1;
+            }
+            else if (Blanker.Active)
+            {
+                s = "防窥中 · 任意新按键或鼠标移动即可退出";
+                dot = Skin.Acc1;
+            }
+            else
+            {
+                s = AppState.Mode == 1 ? "就绪 · 关机模式" : (AppState.After == 0 ? "就绪 · 到点锁屏 · 系统锁屏" : "就绪 · 到点全黑 · 远程可见桌面");
+                dot = Skin.Ink3;
+            }
+
+            Font f = Skin.F(11.5f);
+            SizeF sz = g.MeasureString(s, f, 2000, StringFormat.GenericTypographic);
+            float x = cx - (sz.Width + Dpi.F(14)) / 2f;
+            using (SolidBrush b = new SolidBrush(dot))
+                g.FillEllipse(b, x, rStatus.Y + rStatus.Height / 2f - Dpi.F(2.5f), Dpi.F(5), Dpi.F(5));
+            Skin.TextL(g, s, f, Skin.Ink3,
+                new RectangleF(x + Dpi.F(12), rStatus.Y, sz.Width + Dpi.F(4), rStatus.Height));
+        }
+
+        // ---------------- 交互 ----------------
+        public override void OnDown(PointF p)
+        {
+            if (rSeg.Contains(p))
+            {
+                if (Running) return;
+                AppState.Mode = p.X < rSeg.X + rSeg.Width / 2f ? 0 : 1;
+                AppState.Save();
+                return;
+            }
+
+            if (rCta.Contains(p))
+            {
+                pressCta = 1f;
+                ToggleRun();
+                return;
+            }
+
+            if (!Running && AppState.Mode == 0 && rAfterSeg.Contains(p))
+            {
+                AppState.After = p.X < rAfterSeg.X + rAfterSeg.Width / 2f ? 0 : 1;
+                AppState.Save();
+                return;
+            }
+
+            if (!Running && rCard.Contains(p))
+            {
+                int col = WheelColumn(p);
+                if (col < 0) return;
+                DateTime now = DateTime.Now;
+                if (editCol >= 0 && editCol != col) CommitEdit();
+                if (lastClickCol == col && (now - lastClickStamp).TotalMilliseconds < 420 && editCol < 0)
+                {
+                    BeginEdit(col);
+                    return;
+                }
+                lastClickCol = col;
+                lastClickStamp = now;
+
+                dragCol = col;
+                dragOrigin = p;
+                dragPos0 = pos[col];
+                vel[col] = 0;
+                targetOn[col] = false;
+                Host.Capture = true;
+            }
+        }
+
+        public override void OnMove(PointF p)
+        {
+            if (dragCol >= 0)
+            {
+                double np = dragPos0 - (p.Y - dragOrigin.Y) / rowH;
+                double d = np - pos[dragCol];
+                vel[dragCol] = d * 0.5;
+                pos[dragCol] = np;
+                if (error != null) error = null;
+            }
+        }
+
+        public override void OnUp(PointF p)
+        {
+            if (dragCol >= 0)
+            {
+                if (Math.Abs(vel[dragCol]) < 0.02) vel[dragCol] = 0;
+                dragCol = -1;
+                Host.Capture = false;
+            }
+            pressCta = 0f;
+        }
+
+        public override void OnWheel(int delta, PointF p)
+        {
+            if (Running) return;
+            if (!rCard.Contains(p)) return;
+            int col = WheelColumn(p);
+            if (col < 0) return;
+            if (editCol >= 0) CommitEdit();
+            target[col] = Math.Round(pos[col]) + (delta > 0 ? 1 : -1);
+            targetOn[col] = true;
+            vel[col] = 0;
+            if (error != null) error = null;
+        }
+
+        public override void OnKeyDown(KeyEventArgs e)
+        {
+            if (editCol < 0) return;
+            if (e.KeyCode == Keys.Enter) { CommitEdit(); e.Handled = true; }
+            else if (e.KeyCode == Keys.Escape) { editCol = -1; editBuf = ""; e.Handled = true; }
+            else if (e.KeyCode == Keys.Up) { StepEdit(1); e.Handled = true; }
+            else if (e.KeyCode == Keys.Down) { StepEdit(-1); e.Handled = true; }
+            else if (e.KeyCode == Keys.Back && editBuf.Length > 0)
+            {
+                editBuf = editBuf.Substring(0, editBuf.Length - 1);
+                e.Handled = true;
+            }
+        }
+
+        public override void OnChar(char c)
+        {
+            if (editCol < 0) return;
+            if (c >= '0' && c <= '9')
+            {
+                if (editBuf.Length >= 2) editBuf = "";
+                editBuf += c;
+                caretOn = true;
+                caretStamp = DateTime.Now;
+            }
+        }
+
+        public override void OnTick()
+        {
+            // 滚轮物理
+            for (int c = 0; c < 3; c++)
+            {
+                if (dragCol == c) continue;
+                if (targetOn[c])
+                {
+                    double d = target[c] - pos[c];
+                    if (Math.Abs(d) < 0.004) { pos[c] = target[c]; targetOn[c] = false; }
+                    else pos[c] += d * 0.26;
+                    continue;
+                }
+                if (Math.Abs(vel[c]) > 0.012) { pos[c] += vel[c]; vel[c] *= 0.88; continue; }
+                vel[c] = 0;
+                double r = Math.Round(pos[c]);
+                double diff = r - pos[c];
+                if (Math.Abs(diff) > 0.0015) pos[c] += diff * 0.32;
+                else pos[c] = r;
+            }
+
+            // 编辑光标
+            if (editCol >= 0 && (DateTime.Now - caretStamp).TotalMilliseconds > 520)
+            {
+                caretOn = !caretOn;
+                caretStamp = DateTime.Now;
+            }
+
+            // 报错抖动
+            if (error != null && (DateTime.Now - errorStamp).TotalMilliseconds > 1400)
+            {
+                error = null;
+            }
+            if ((DateTime.Now - errorStamp).TotalMilliseconds < 320 && error != null)
+            {
+                double t = (DateTime.Now - errorStamp).TotalMilliseconds / 320.0;
+                shakeOff = (float)(Math.Sin(t * Math.PI * 6) * Dpi.F(5) * (1 - t));
+            }
+            else shakeOff = 0;
+
+            // 倒计时
+            if (Running)
+            {
+                int rem = Remaining();
+                if (rem != lastSec)
+                {
+                    lastSec = rem;
+                    if (cd != null) cd.SetState(rem, AppState.Mode);
+                    // 表盘在走秒，这里主动要一帧（Busy 为 false，不然画面会停在开始那一刻）
+                    Host.Invalidate();
+                }
+                if (rem <= 0) FinishCountdown();
+            }
+        }
+
+        int Remaining()
+        {
+            double s = (deadline - DateTime.Now).TotalSeconds;
+            if (s < 0) return 0;
+            return (int)Math.Ceiling(s);
+        }
+
+        int WheelColumn(PointF p)
+        {
+            if (!rCard.Contains(p)) return -1;
+            float colW = rCard.Width / 3f;
+            int c = (int)((p.X - rCard.X) / colW);
+            if (c < 0) c = 0;
+            if (c > 2) c = 2;
+            return c;
+        }
+
+        void BeginEdit(int c)
+        {
+            editCol = c;
+            editBuf = "";
+            caretOn = true;
+            caretStamp = DateTime.Now;
+            vel[c] = 0;
+            targetOn[c] = false;
+            dragCol = -1;
+        }
+
+        void CommitEdit()
+        {
+            if (editCol < 0) return;
+            int c = editCol;
+            if (editBuf.Length > 0)
+            {
+                int v;
+                if (!int.TryParse(editBuf, out v)) v = 0;
+                int max = c == 0 ? 23 : 59;
+                if (v > max) v = max;
+                target[c] = v + Math.Round((pos[c] - v) / (double)(max + 1)) * (max + 1);
+                targetOn[c] = true;
+                pos[c] = Math.Round(pos[c]);
+            }
+            editCol = -1;
+            editBuf = "";
+        }
+
+        void StepEdit(int dir)
+        {
+            if (editCol < 0) return;
+            int max = editCol == 0 ? 23 : 59;
+            int v = editBuf.Length > 0 ? int.Parse(editBuf) : (int)Math.Round(pos[editCol]);
+            v += dir;
+            if (v < 0) v = max;
+            if (v > max) v = 0;
+            editBuf = v.ToString("00");
+        }
+
+        int Val(int c)
+        {
+            // 滚轮是首尾相连的，pos 可能是 70 这种越界值（显示 10），所以必须取模而不是夹紧，
+            // 否则「表盘 00:01:10」会被读成 00:01:59，倒计时就跟显示的秒数差了将近一分钟。
+            int max = c == 0 ? 23 : 59;
+            return Mod((int)Math.Round(pos[c]), max + 1);
+        }
+
+        // ---------------- 运行控制 ----------------
+        /// <summary>定时页自身没有常驻动画，只有这些状态才需要逐帧重画。</summary>
+        public override bool Busy
+        {
+            get
+            {
+                if (dragCol >= 0) return true;
+                if (editCol >= 0) return true;
+                if (pressCta > 0.01f) return true;
+                if (error != null) return true;
+                if (shakeOff != 0f) return true;
+                for (int c = 0; c < 3; c++)
+                {
+                    if (targetOn[c]) return true;
+                    if (Math.Abs(vel[c]) > 0.012) return true;
+                    if (Math.Abs(pos[c] - Math.Round(pos[c])) > 0.0015) return true;
+                }
+                return false;
+            }
+        }
+
+        public void ToggleRun()
+        {
+            if (Running) { CancelCountdown(true); return; }
+            StartCountdown();
+        }
+
+        /// <summary>自检用：按秒数设定并立刻开始。</summary>
+        public void StartWith(int seconds)
+        {
+            if (seconds < 0) seconds = 0;
+            pos[0] = seconds / 3600;
+            pos[1] = (seconds % 3600) / 60;
+            pos[2] = seconds % 60;
+            StartCountdown();
+        }
+
+        /// <summary>自检用：持续给秒列一个速度，模拟「拖数字」时的逐帧重绘。</summary>
+        public void SelfTestSpin()
+        {
+            if (Running) return;
+            targetOn[2] = false;
+            vel[2] = 1.2;
+            pos[2] += 1.2;
+            if (pos[2] > 900) pos[2] = 0;
+        }
+
+        void StartCountdown()
+        {
+            int total = Val(0) * 3600 + Val(1) * 60 + Val(2);
+            if (total <= 0)
+            {
+                error = "请先设置一个时间";
+                errorStamp = DateTime.Now;
+                return;
+            }
+            AppState.H = Val(0); AppState.M = Val(1); AppState.S = Val(2);
+            AppState.Save();
+
+            // 把滚轮内部位置收敛回 0..max（显示值不变），避免「转了好几圈」的残留值
+            for (int c = 0; c < 3; c++)
+            {
+                pos[c] = Mod((int)Math.Round(pos[c]), c == 0 ? 24 : 60);
+                targetOn[c] = false;
+                vel[c] = 0;
+            }
+
+            deadline = DateTime.Now.AddSeconds(total);
+            lastSec = -1;
+            Running = true;
+
+            Power.KeepAwake(true);
+
+            if (cd == null)
+            {
+                cd = new CountdownWindow();
+                cd.CancelRequested += delegate { CancelCountdown(true); };
+            }
+            cd.SetState(total, AppState.Mode);
+            cd.PlaceBottomRight();
+            // 主屏被让给全屏游戏时，悬浮窗要跟主界面去同一块屏
+            Rectangle wa = ShellForm.TargetWorkArea();
+            cd.Location = new Point(wa.Right - cd.Width - 24, wa.Bottom - cd.Height - 24);
+            cd.ShowNoActivate();
+
+            Host.Invalidate();
+        }
+
+        public void CancelCountdown(bool userAction)
+        {
+            if (!Running) return;
+            Running = false;
+            Power.KeepAwake(false);
+            if (cd != null) cd.Hide();
+            if (userAction)
+            {
+                error = "已取消";
+                errorStamp = DateTime.Now;
+            }
+            Host.Invalidate();
+        }
+
+        void FinishCountdown()
+        {
+            Running = false;
+            if (cd != null) cd.Hide();
+            Power.KeepAwake(false);
+
+            if (Program.DryRun)
+            {
+                error = "演练：已到点（未执行）";
+                errorStamp = DateTime.Now;
+                return;
+            }
+
+            if (AppState.Mode == 1)
+            {
+                DoShutdown();
+            }
+            else
+            {
+                if (AppState.After == 0)
+                {
+                    // 真正的系统锁屏（等同 Win+L）：到点直接锁，不再用「一动鼠标就散」的遮罩。
+                    // 只有系统拒绝锁屏（极少数环境）时才退回黑屏遮罩兜底。
+                    bool locked = false;
+                    try { locked = Native.LockWorkStation(); }
+                    catch (Exception ex) { Log.I("lock station failed: " + ex.Message); }
+                    Log.I("lock station = " + locked);
+                    if (!locked) Blanker.Start(true);
+                }
+                else
+                {
+                    Power.HoldDisplay(true);
+                    Blanker.Start(false, true);
+                }
+            }
+            Host.Invalidate();
+        }
+
+        void DoShutdown()
+        {
+            try
+            {
+                Process p = new Process();
+                p.StartInfo.FileName = "shutdown.exe";
+                p.StartInfo.Arguments = "/s /t 60 /c \"静屏：定时关机，60 秒内可取消\"";
+                p.StartInfo.UseShellExecute = false;
+                p.StartInfo.CreateNoWindow = true;
+                p.Start();
+                error = "60 秒后关机 · 期间点按钮可取消";
+                errorStamp = DateTime.Now;
+                Log.I("shutdown scheduled");
+            }
+            catch (Exception ex)
+            {
+                Log.I("shutdown failed: " + ex.Message);
+                error = "关机命令执行失败";
+                errorStamp = DateTime.Now;
+            }
+        }
+    }
+}

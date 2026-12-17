@@ -1,0 +1,22 @@
+# 调试截图与设计过程稿
+v2/shots*/
+preview/
+preview-v2/
+logo-draft/
+tools/
+
+# 历史发布包与旧版可执行文件（只保留根目录最新一个 exe）
+*.zip
+QuietScreen.exe
+QuietScreen-2.0.exe
+QuietScreen-2.8.0.exe
+QuietScreen-2.8.1.exe
+QuietScreen-2.9.0.exe
+app-old.ico
+build.bat
+
+# 编译产物
+v2/*.exe
+v2/*.pdb
+*.user
+Thumbs.db

@@ -1,0 +1,94 @@
+using System;
+using System.IO;
+using System.Text;
+
+namespace QuietScreen
+{
+    /// <summary>全局状态 + config.ini 持久化（不再依赖窗体）。</summary>
+    static class AppState
+    {
+        /// <summary>界面显示的版本号。改这里的时候，v2\Version.cs 的 AssemblyVersion 必须同步。</summary>
+        public const string Version = "2.9.1";
+
+        public static int Mode = 0;          // 0 黑屏 / 1 关机
+        public static int After = 0;         // 0 锁屏 / 1 防窥
+        public static bool Night = false;    // 深夜模式
+        public static string Skin = "purple"; // purple / orange / green / blue / pink
+        public static int H, M, S;           // 定时值
+        public static bool AutoOffOnTransfer = false;
+        public static bool AutoStart = false;
+        public static int RefreshMs = 1000;
+        public static string BgImage = "";        // 自定义背景图路径
+        public static string CustomA = "", CustomB = "";  // 自定义主题色 #RRGGBB
+        public static int WinW, WinH;             // 紧凑形态下用户拖出来的窗口尺寸（0 = 用预设）
+
+        static string FilePath { get { return Path.Combine(Program.DataDir, "config.ini"); } }
+
+        public static void Load()
+        {
+            try
+            {
+                if (!File.Exists(FilePath)) return;
+                string[] lines = File.ReadAllLines(FilePath, Encoding.UTF8);
+                int lockOn = 1;
+                int afterOn = -1;
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    string ln = lines[i].Trim();
+                    int eq = ln.IndexOf('=');
+                    if (eq <= 0) continue;
+                    string k = ln.Substring(0, eq).Trim();
+                    string v = ln.Substring(eq + 1).Trim();
+                    int n;
+                    int.TryParse(v, out n);
+                    if (k == "mode") Mode = n == 1 ? 1 : 0;
+                    else if (k == "h") H = n;
+                    else if (k == "m") M = n;
+                    else if (k == "s") S = n;
+                    else if (k == "lock") lockOn = n;
+                    else if (k == "after") afterOn = n;
+                    else if (k == "night") Night = n != 0;
+                    else if (k == "skin") Skin = v;
+                    else if (k == "autooff") AutoOffOnTransfer = n != 0;
+                    else if (k == "autostart") AutoStart = n != 0;
+                    else if (k == "refresh") RefreshMs = n > 0 ? n : 1000;
+                    else if (k == "bg") BgImage = v;
+                    else if (k == "custom1") CustomA = v;
+                    else if (k == "custom2") CustomB = v;
+                    else if (k == "winw") WinW = n;
+                    else if (k == "winh") WinH = n;
+                }
+                After = afterOn >= 0 ? (afterOn == 1 ? 1 : 0) : (lockOn != 0 ? 0 : 1);
+                if (H < 0) H = 0; if (H > 23) H = 23;
+                if (M < 0) M = 0; if (M > 59) M = 59;
+                if (S < 0) S = 0; if (S > 59) S = 59;
+            }
+            catch (Exception ex) { Log.I("settings load: " + ex.Message); }
+        }
+
+        public static void Save()
+        {
+            try
+            {
+                StringBuilder sb = new StringBuilder();
+                sb.AppendLine("mode=" + Mode);
+                sb.AppendLine("h=" + H);
+                sb.AppendLine("m=" + M);
+                sb.AppendLine("s=" + S);
+                sb.AppendLine("after=" + After);
+                sb.AppendLine("night=" + (Night ? 1 : 0));
+                sb.AppendLine("skin=" + Skin);
+                sb.AppendLine("autooff=" + (AutoOffOnTransfer ? 1 : 0));
+                sb.AppendLine("autostart=" + (AutoStart ? 1 : 0));
+                sb.AppendLine("refresh=" + RefreshMs);
+                if (!string.IsNullOrEmpty(BgImage)) sb.AppendLine("bg=" + BgImage);
+                if (!string.IsNullOrEmpty(CustomA)) sb.AppendLine("custom1=" + CustomA);
+                if (!string.IsNullOrEmpty(CustomB)) sb.AppendLine("custom2=" + CustomB);
+                sb.AppendLine("winw=" + WinW);
+                sb.AppendLine("winh=" + WinH);
+                File.WriteAllText(FilePath, sb.ToString(), Encoding.UTF8);
+            }
+            catch (Exception ex) { Log.I("settings save: " + ex.Message); }
+        }
+    }
+}
