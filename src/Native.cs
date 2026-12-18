@@ -54,6 +54,11 @@ namespace QuietScreen
         [DllImport("dwmapi.dll", PreserveSig = true)]
         public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
 
+        /// <summary>阻塞到下一次桌面合成。动画帧用它对齐屏幕刷新，否则帧率跟刷新率对不上，
+        /// 再快的帧也会被合成器丢掉一部分，看上去就是抖。</summary>
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmFlush();
+
         public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
         public const int DWMWCP_ROUND = 2;
 

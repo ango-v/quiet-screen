@@ -154,9 +154,13 @@ namespace QuietScreen
         }
 
         /// <summary>柔和投影（多层叠加模拟高斯扩散）。3 层足够，5 层肉眼分辨不出却贵一倍。</summary>
+        /// <summary>动画帧省钱开关：投影只画最内一层。0.3 秒的过渡里三层还是单层看不出来，
+        /// 但每层都是几百像素宽的一次圆角填充，三层加起来能吃掉 2~3ms。</summary>
+        public static bool FastPaint;
+
         public static void Shadow(Graphics g, RectangleF r, float rad, int alpha, float dy)
         {
-            for (int i = 3; i >= 1; i--)
+            for (int i = FastPaint ? 1 : 3; i >= 1; i--)
             {
                 float e = i * 2.4f * Dpi.S;
                 RectangleF rr = new RectangleF(r.X - e, r.Y - e + dy, r.Width + e * 2f, r.Height + e * 2f);
@@ -166,6 +170,32 @@ namespace QuietScreen
                 using (SolidBrush b = new SolidBrush(Color.FromArgb(a, 8, 10, 24)))
                     g.FillPath(b, p);
             }
+        }
+
+        // PathGradientBrush 在大半径下极慢（420px 一枚就要 2~3ms），而光晕内容跟位置无关、只跟
+        // 尺寸/颜色/强度有关。所以按这四项缓存成位图，之后每帧只做一次整数贴图。
+        [ThreadStatic] static System.Collections.Generic.Dictionary<string, Bitmap> glowCache;
+
+        public static void GlowFast(Graphics g, RectangleF r, Color c, int alpha)
+        {
+            int w = Math.Max(2, (int)Math.Round(r.Width)), h = Math.Max(2, (int)Math.Round(r.Height));
+            string key = w + "x" + h + "|" + c.ToArgb() + "|" + alpha;
+            if (glowCache == null) glowCache = new System.Collections.Generic.Dictionary<string, Bitmap>();
+            Bitmap b;
+            if (!glowCache.TryGetValue(key, out b))
+            {
+                b = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+                using (Graphics gg = Graphics.FromImage(b))
+                {
+                    gg.SmoothingMode = SmoothingMode.AntiAlias;
+                    Glow(gg, new RectangleF(0, 0, w, h), c, alpha);
+                }
+                if (glowCache.Count > 12)
+                    foreach (Bitmap v in glowCache.Values) v.Dispose();
+                if (glowCache.Count > 12) glowCache.Clear();
+                glowCache[key] = b;
+            }
+            g.DrawImageUnscaled(b, (int)Math.Round(r.X), (int)Math.Round(r.Y));
         }
 
         /// <summary>径向柔光。</summary>

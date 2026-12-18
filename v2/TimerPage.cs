@@ -162,7 +162,7 @@ namespace QuietScreen
                     else
                     {
                         string s = val.ToString("00");
-                        Font fn = Skin.NumB(Dpi.F(36f + 6f * Host.ExpandT));
+                        Font fn = Skin.NumB(Dpi.F((float)Math.Round(36 + 6 * Host.ExpandT)));   // 取整成 7 档，不然每帧一个新字号、字体缓存全崩、MeasureString 每帧重算
                         Skin.TextC(g, s, fn, Color.FromArgb(alpha, Skin.Ink),
                             new RectangleF(-Dpi.F(90), -rowH / 2f - Dpi.F(1f), Dpi.F(180), rowH));
 

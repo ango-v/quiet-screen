@@ -8,7 +8,7 @@ namespace QuietScreen
     static class AppState
     {
         /// <summary>界面显示的版本号。改这里的时候，v2\Version.cs 的 AssemblyVersion 必须同步。</summary>
-        public const string Version = "2.10.1";
+        public const string Version = "2.10.2";
 
         public static int Mode = 0;          // 0 黑屏 / 1 关机
         public static int After = 0;         // 0 锁屏 / 1 防窥

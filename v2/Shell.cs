@@ -32,6 +32,7 @@ namespace QuietScreen
         bool expandAnim;
         const float ExpandMs = 0.34f;
         int layoutW, layoutH;   // 本帧布局依据的客户区尺寸（动画中 ClientSize 会滞后一帧）
+        int curX, curY;         // 动画期间的真实窗口位置（SetWindowPos 之后 WinForms 属性会滞后）
 
         // 布局结果
         public RectangleF Rail, Main, Head, View;
@@ -50,6 +51,7 @@ namespace QuietScreen
         const uint SWP_NOZORDER = 0x0004;
         const uint SWP_NOREDRAW = 0x0008;
         const uint SWP_NOACTIVATE = 0x0010;
+        const uint SWP_NOCOPYBITS = 0x0100;
 
         // 全局呼出热键：Ctrl + Shift + ~（VK_OEM_3）。RegisterHotKey 不需要管理员权限，
         // 只要组合没被别的程序占用就能注册成功；被占用时静默失败，不影响其它功能。
@@ -116,6 +118,7 @@ namespace QuietScreen
             for (int i = 0; i < Pages.Length; i++) Pages[i].Host = this;
 
             ClientSize = Expanded ? WideSize() : CompactSize();
+            curX = Left; curY = Top;
             LayoutAll();
             PlaceOnTargetScreen();
 
@@ -236,7 +239,7 @@ namespace QuietScreen
                 try
                 {
                     float rad = Dpi.F(22f - 4f * expandT);
-                    using (GraphicsPath p = Theme.Round(new RectangleF(0, 0, Width, Height), rad))
+                    using (GraphicsPath p = Theme.Round(new RectangleF(0, 0, layoutW, layoutH), rad))
                     {
                         Region old = Region;
                         Region = new Region(p);
@@ -462,7 +465,7 @@ namespace QuietScreen
         /// 显式尺寸版：动画帧里刚 set 完 ClientSize，读回来可能还是上一帧的值，
         /// 内容会比窗口大一圈（右侧被裁）。所以直接把这一帧的目标尺寸喂进来。
         /// </summary>
-        void LayoutAll(int cw, int ch)
+        void LayoutAll(int cw, int ch, bool onlyCurrent = false)
         {
             layoutW = cw; layoutH = ch;
             float w = cw, h = ch;
@@ -491,7 +494,8 @@ namespace QuietScreen
                 rNav[i] = new RectangleF(Dpi.F(12), navY + i * Dpi.F(48), Dpi.F(40), Dpi.F(40));
             }
 
-            for (int i = 0; i < Pages.Length; i++) Pages[i].Layout();
+            if (onlyCurrent) Pages[Cur].Layout();
+            else for (int i = 0; i < Pages.Length; i++) Pages[i].Layout();
             ApplyCorners();
         }
 
@@ -499,14 +503,14 @@ namespace QuietScreen
         {
             if (Expanded == on) return;
             Expanded = on;
+            curX = Left; curY = Top;   // 非动画状态下 WinForms 的值才可信，先校准一次
 
             if (ShotPath != null)
             {
                 // 截图要的是稳定的一帧，不跑动画
                 expandAnim = false;
                 expandT = on ? 1f : 0f;
-                ApplyExpandRect(expandT);
-                LayoutAll();
+                ApplyExpandRect(expandT, true);
                 Invalidate();
                 return;
             }
@@ -515,6 +519,11 @@ namespace QuietScreen
             expandTo = on ? 1f : 0f;
             expandStart = DateTime.Now;
             expandAnim = true;
+            // 动画期间把节拍器压到 1ms：WM_TIMER 会自动合并，于是「队列里一有就画」，
+            // 帧间隔就等于单帧耗时本身（8ms 上下），不再被 8/16ms 的定时器量化成忽快忽慢。
+            if (uiTimer != null) uiTimer.Interval = 1;
+            Theme.FastPaint = true;
+
         }
 
         /// <summary>先慢、中段加速、柔收尾：iOS 抽屉/弹层的标准观感，比纯减速更「不冲」。</summary>
@@ -528,27 +537,32 @@ namespace QuietScreen
         }
 
         /// <summary>
-        /// 按进度把窗口放到紧凑与宽版之间，中心点钉住不动；
-        /// 展开不是「跳一下」，而是从中间往两边长出去。
+        /// 按进度把窗口放到紧凑与宽版之间，中心点钉住不动。
+        /// 位置和尺寸必须一次 SetWindowPos 改完：分两次（先 ClientSize 再 Location）
+        /// DWM 在同一帧里会看到两个中间态，肉眼就是「抖」。所以这里不走 WinForms 的
+        /// ClientSize/Location 属性，自己记 curX/curY + layoutW/layoutH。
         /// </summary>
-        void ApplyExpandRect(float t)
+        void ApplyExpandRect(float t, bool full)
         {
             Size cs = CompactSize(), ws = WideSize();
             int w = (int)Math.Round(cs.Width + (ws.Width - cs.Width) * t);
             int h = (int)Math.Round(cs.Height + (ws.Height - cs.Height) * t);
-            int cx = Left + Width / 2, cy = Top + Height / 2;
-
-            ClientSize = new Size(w, h);
-            LayoutAll(w, h);
+            int cx = curX + layoutW / 2, cy = curY + layoutH / 2;
 
             Rectangle wa = Screen.FromControl(this).WorkingArea;
-            int l = cx - Width / 2, tp = cy - Height / 2;
             int m = Dpi.I(8);
+            int l = cx - w / 2, tp = cy - h / 2;
             if (l < wa.Left + m) l = wa.Left + m;
             if (tp < wa.Top + m) tp = wa.Top + m;
-            if (l + Width > wa.Right - m) l = wa.Right - m - Width;
-            if (tp + Height > wa.Bottom - m) tp = wa.Bottom - m - Height;
-            Location = new Point(l, tp);
+            if (l + w > wa.Right - m) l = wa.Right - m - w;
+            if (tp + h > wa.Bottom - m) tp = wa.Bottom - m - h;
+
+            SetWindowPos(Handle, IntPtr.Zero, l, tp, w, h,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_NOREDRAW);
+            curX = l; curY = tp;
+
+            // 动画帧只排当前页：五页一起排每帧多花几毫秒，掉帧就是这么来的
+            LayoutAll(w, h, !full);
         }
 
         public void Go(int i)
@@ -604,29 +618,33 @@ namespace QuietScreen
             }
             else if (NightAnim != target) { NightAnim = target; anim = true; }
 
+            bool paintedNow = false;
             if (expandAnim)
             {
                 float et = (float)(DateTime.Now - expandStart).TotalSeconds / ExpandMs;
                 if (et >= 1f) { et = 1f; expandAnim = false; }
                 expandT = expandFrom + (expandTo - expandFrom) * EaseInOutCubic(et);
-                ApplyExpandRect(expandT);
+                ApplyExpandRect(expandT, !expandAnim);
                 // 收到一半以下再切回第一页：宽版页面的五列布局塞进窄窗会挤成一团
                 if (!Expanded && Cur != 0 && expandT < 0.55f) Go(0);
                 if (!expandAnim)
                 {
-                    // 动画期间背景一直拿旧图拉伸顶着，最后一帧按最终尺寸重建一次
+                    // 动画结束后把背景缓存清掉：之后的尺寸只可能稳定在两态之一，重建一次就够
                     resizing = false;
                     DropBackdrop();
                     if (!Expanded) SaveCompactSize();
                     if (resizeTimer != null) resizeTimer.Stop();
+                    if (uiTimer != null) uiTimer.Interval = 8;
+                    Theme.FastPaint = false;
+
                     Invalidate();
                 }
                 else
                 {
-                    // 窗口尺寸和内容必须在同一帧落地：只 Invalidate 会晚一拍，
-                    // 动画里就成了「边框先走、内容追着跑」，看着发飘。
+                    // 同步画完这一帧，再交给 DwmFlush 对齐屏幕刷新：两者配合才能既不错帧也不抖。
                     Invalidate();
                     Update();
+                    paintedNow = true;
                 }
                 anim = true;
             }
@@ -637,11 +655,18 @@ namespace QuietScreen
             if (SpinMode) SelfTestSpin();
 
             // 静止页面不再逐帧空转：只有动画中、或当前页确实在动时才重画。
-            if (anim || Pages[Cur].Busy) Invalidate();
+            if (!paintedNow && (anim || Pages[Cur].Busy)) Invalidate();
+
+            // 对齐屏幕刷新：不这么做的话帧间隔跟 60Hz 对不上，合成器会周期性地丢一帧或重复一帧，
+            // 看上去就是「抖」。DwmFlush 会阻塞到下一次合成，帧率自动锁到刷新率。
+            if (expandAnim) { try { Native.DwmFlush(); } catch { } }
         }
 
         void SlowTick(object s, EventArgs e)
         {
+            // 动画期间不跑后台探测：枚举进程/读 WMI 动辄几十毫秒，正好卡在动画中间就是一次掉帧。
+            // 迟一轮再补，界面上看不出来。
+            if (expandAnim) return;
             try
             {
                 Probe.TickNet();
@@ -815,6 +840,29 @@ namespace QuietScreen
             return bmp;
         }
 
+        // 动画用的整张宽版背板（有背景图时）。尺寸固定，动画帧只做整数贴图。
+        Bitmap bgWide;
+        string bgWideKey;
+
+        Bitmap WideBackdrop()
+        {
+            Size ws = WideSize();
+            string key = AppState.Skin + "|" + Skin.Night.ToString("0.00")
+                       + "|" + AppState.CustomA + AppState.CustomB
+                       + "|" + (bgImg == null ? "-" : bgImg.Width + "x" + bgImg.Height + "@" + bgImg.GetHashCode());
+            if (bgWide != null && bgWideKey == key) return bgWide;
+            if (bgWide != null) { bgWide.Dispose(); bgWide = null; }
+            Bitmap bmp = new Bitmap(ws.Width, ws.Height,
+                                    System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            using (Graphics gg = Graphics.FromImage(bmp))
+            {
+                Theme.Smooth(gg);
+                PaintBackdrop(gg, new RectangleF(0, 0, ws.Width, ws.Height));
+            }
+            bgWide = bmp; bgWideKey = key;
+            return bmp;
+        }
+
         void PaintBackdrop(Graphics g, RectangleF full)
         {
             // 窗口底：主题渐变 + 两枚光晕
@@ -846,10 +894,39 @@ namespace QuietScreen
                 bgImg != null ? Theme.Alpha(Skin.Bg2, 235) : Skin.Bg2, 158f))
                 g.FillRectangle(b, full);
 
-            Theme.Glow(g, new RectangleF(-Dpi.F(150), -Dpi.F(170), Dpi.F(420), Dpi.F(420)),
+            DrawGlows(g, full.Width, full.Height);
+        }
+
+        void DrawGlows(Graphics g, float w, float h)
+        {
+            Theme.GlowFast(g, new RectangleF(-Dpi.F(150), -Dpi.F(170), Dpi.F(420), Dpi.F(420)),
                        Skin.P1, Skin.Night > .5f ? 34 : 40);
-            Theme.Glow(g, new RectangleF(full.Width - Dpi.F(260), full.Height - Dpi.F(230),
+            Theme.GlowFast(g, new RectangleF(w - Dpi.F(260), h - Dpi.F(230),
                        Dpi.F(400), Dpi.F(400)), Skin.P2, Skin.Night > .5f ? 26 : 30);
+        }
+
+        // 纯渐变底按宽版尺寸渲染一次，之后所有尺寸都从这里居中裁。
+        Bitmap bgGrad;
+        string bgGradKey;
+
+        Bitmap GradWide()
+        {
+            Size ws = WideSize();
+            string key = AppState.Skin + "|" + Skin.Night.ToString("0.00")
+                       + "|" + AppState.CustomA + AppState.CustomB;
+            if (bgGrad != null && bgGradKey == key) return bgGrad;
+            if (bgGrad != null) { bgGrad.Dispose(); bgGrad = null; }
+            Bitmap bmp = new Bitmap(ws.Width, ws.Height,
+                                    System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            using (Graphics gg = Graphics.FromImage(bmp))
+            {
+                Theme.Smooth(gg);
+                using (LinearGradientBrush b = new LinearGradientBrush(
+                    new RectangleF(0, 0, bmp.Width, bmp.Height), Skin.Bg1, Skin.Bg2, 158f))
+                    gg.FillRectangle(b, 0, 0, bmp.Width, bmp.Height);
+            }
+            bgGrad = bmp; bgGradKey = key;
+            return bmp;
         }
 
         // ---- 帧耗时统计（仅 --perf 时生效，每 120 帧写一行日志）----
@@ -880,18 +957,26 @@ namespace QuietScreen
             System.Diagnostics.Stopwatch sw = Program.PerfLog
                 ? System.Diagnostics.Stopwatch.StartNew() : null;
 
-            if (resizing && bgFlat != null)
+            if (bgImg != null)
             {
-                // 尺寸在变的过程中没法每帧重建背景（渐变 + 两枚光晕太贵），
-                // 就拿旧图等比铺满；直接用 DrawImage 拉满是横竖各自缩放，长宽比一变就歪。
-                float sc = Math.Max(layoutW / (float)bgFlat.Width,
-                                    layoutH / (float)bgFlat.Height);
-                float dw = bgFlat.Width * sc, dh = bgFlat.Height * sc;
-                g.DrawImage(bgFlat, new RectangleF((layoutW - dw) / 2f,
-                                                   (layoutH - dh) / 2f, dw, dh));
+                if (resizing)
+                {
+                    // 有背景图时动画帧不做缩放：整张背板提前按宽版尺寸画好，居中裁一块贴上去。
+                    // 每帧把照片拉一次要 5ms 上下，是掉帧最大的一笔。窗口当取景框，图不动。
+                    Bitmap wb = WideBackdrop();
+                    g.DrawImageUnscaled(wb, (layoutW - wb.Width) / 2, (layoutH - wb.Height) / 2);
+                }
+                else
+                    g.DrawImageUnscaled(Backdrop(), 0, 0);
             }
             else
-                g.DrawImageUnscaled(Backdrop(), 0, 0);
+            {
+                // 纯渐变底：按宽版尺寸画好一张，按窗口居中裁切贴上，光晕另外按窗口四个角贴。
+                // 渐变本来就平滑，裁和缩放看不出差别，但省掉了每帧重填一遍渐变。
+                Bitmap gd = GradWide();
+                g.DrawImageUnscaled(gd, (layoutW - gd.Width) / 2, (layoutH - gd.Height) / 2);
+                DrawGlows(g, layoutW, layoutH);
+            }
 
             if (Rail.Width > Dpi.F(3)) DrawRail(g);
 
