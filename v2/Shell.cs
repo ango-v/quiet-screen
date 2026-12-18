@@ -38,6 +38,18 @@ namespace QuietScreen
         const uint SWP_NOZORDER = 0x0004;
         const uint SWP_NOREDRAW = 0x0008;
         const uint SWP_NOACTIVATE = 0x0010;
+
+        // 全局呼出热键：Ctrl + Shift + ~（VK_OEM_3）。RegisterHotKey 不需要管理员权限，
+        // 只要组合没被别的程序占用就能注册成功；被占用时静默失败，不影响其它功能。
+        [DllImport("user32.dll", SetLastError = true)]
+        static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+        [DllImport("user32.dll", SetLastError = true)]
+        static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+        const int WM_HOTKEY = 0x0312;
+        const int HK_ID = 0x5201;   // 不能撞 Blanker 的 0x5151~（退出防窥热键）
+        const uint MOD_CTRL = 0x0002, MOD_SHIFT = 0x0004, MOD_NOREPEAT = 0x4000;
+        const uint VK_OEM_3 = 0xC0;
+        public bool HotKeyOk;
         float hoverSide, hoverTheme, hoverMin, hoverClose;
         float[] hoverNav = new float[5];
         bool pressedNav;
@@ -156,8 +168,11 @@ namespace QuietScreen
                 }
             }
             catch { }
-        }
 
+            try { HotKeyOk = RegisterHotKey(Handle, HK_ID, MOD_CTRL | MOD_SHIFT | MOD_NOREPEAT, VK_OEM_3); }
+            catch { HotKeyOk = false; }
+            Log.I("hotkey Ctrl+Shift+~ registered=" + HotKeyOk);
+        }
         // ---------- 自定义背景 ----------
         Bitmap bgImg;
 
@@ -301,16 +316,15 @@ namespace QuietScreen
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            if (!reallyClose && e.CloseReason == CloseReason.UserClosing)
-            {
-                e.Cancel = true;
-                Hide();
-                if (tray != null) tray.Visible = true;
-                return;
-            }
+            // 关闭即退出：不再躲进托盘。热键、托盘图标、倒计时一起收干净，不留后台残渣。
             AppState.Save();
             try { if (Pages[0] is TimerPage) ((TimerPage)Pages[0]).CancelCountdown(false); }
             catch { }
+            try { if (HotKeyOk) { UnregisterHotKey(Handle, HK_ID); HotKeyOk = false; } }
+            catch { }
+            try { if (tray != null) { tray.Visible = false; tray.Dispose(); tray = null; } }
+            catch { }
+            try { Blanker.Stop(); } catch { }
             base.OnFormClosing(e);
         }
 
@@ -357,10 +371,20 @@ namespace QuietScreen
             catch (Exception ex) { Log.I("tray: " + ex.Message); }
         }
 
+        /// <summary>最小化进任务栏（不是藏起来）：任务栏上照旧有按钮，点一下回来。</summary>
+        public void MinimizeToTaskbar()
+        {
+            if (tray != null) tray.Visible = false;
+            WindowState = FormWindowState.Minimized;
+        }
+
         public void ShowUp()
         {
-            Show();
-            WindowState = FormWindowState.Normal;
+            if (!Visible) Show();
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            Activate();
+            // 热键从后台唤起时系统不一定给前台，用一次 TopMost 翻转把窗口提上来
+            try { TopMost = true; TopMost = false; } catch { }
             Activate();
             if (tray != null) tray.Visible = false;
         }
@@ -368,6 +392,9 @@ namespace QuietScreen
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
+            // 最小化时窗口尺寸会塌成 0，此时重排会算出负宽度，直接跳过；还原时还会再触发一次
+            if (WindowState == FormWindowState.Minimized) return;
+            if (ClientSize.Width < 120 || ClientSize.Height < 120) return;
             LayoutAll();
             // 拖边框的过程中不重建背景位图（一次要画渐变 + 两枚光晕，会掉帧），
             // 先拿旧背景拉伸顶上，停手 160ms 后再按新尺寸重建一次。
@@ -610,6 +637,12 @@ namespace QuietScreen
         protected override void WndProc(ref Message m)
         {
             if (m.Msg == 0x0014) { m.Result = (IntPtr)1; return; }   // WM_ERASEBKGND
+
+            if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == HK_ID)   // Ctrl + Shift + ~ 呼出
+            {
+                ShowUp();
+                return;
+            }
 
             // 无边框窗口自己接管缩放：靠边 5px / 四角 9px 交给系统做 resize，
             // 系统会顺手给 sizewe / sizenwse 光标，比自己写一套靠谱。
@@ -879,8 +912,8 @@ namespace QuietScreen
 
             if (rSide.Contains(e.Location)) { SetExpanded(!Expanded); return; }
             if (rTheme.Contains(e.Location)) { ToggleNight(); return; }
-            if (rMin.Contains(e.Location)) { Hide(); if (tray != null) tray.Visible = true; return; }
-            if (rClose.Contains(e.Location)) { Hide(); if (tray != null) tray.Visible = true; return; }
+            if (rMin.Contains(e.Location)) { MinimizeToTaskbar(); return; }
+            if (rClose.Contains(e.Location)) { reallyClose = true; Close(); return; }
 
             if (Expanded)
             {

@@ -76,12 +76,13 @@ namespace QuietScreen
             Skin.TextL(g, "行为", Skin.F(11f), Skin.Ink3, new RectangleF(v.X + Dpi.F(4), y, Dpi.F(200), Dpi.F(16)));
             y += Dpi.F(22);
 
-            RectangleF c2r = new RectangleF(v.X, y, w, Dpi.F(272));
+            RectangleF c2r = new RectangleF(v.X, y, w, Dpi.F(324));
             Skin.CardBox(g, c2r, Dpi.F(16));
             float ry2 = c2r.Y + Dpi.F(6);
             rSw1 = Row(g, c2r, ref ry2, "深夜模式", "整体转暖暗色，夜里看不刺眼", "", true);
             rSw2 = Row(g, c2r, ref ry2, "传完自动关机", "下行与磁盘写入同时静默满 5 分钟 · 关机前 60 秒可取消", "", true);
-            rSw3 = Row(g, c2r, ref ry2, "开机自动启动", "随系统登录启动，最小化到托盘", "", true);
+            rSw3 = Row(g, c2r, ref ry2, "开机自动启动", "随系统登录启动", "", true);
+            Row(g, c2r, ref ry2, "呼出热键", "在别的窗口里按一下就能把静屏叫出来", "Ctrl + Shift + ~", true);
             Row(g, c2r, ref ry2, "退出防窥热键", "和别人撞车时自动换下一个组合", "Ctrl + Alt + F10", true);
             rSw4 = Row(g, c2r, ref ry2, "刷新间隔", "0.5 秒更灵敏，2 秒更省电",
                 AppState.RefreshMs == 500 ? "0.5 秒" : (AppState.RefreshMs == 2000 ? "2.0 秒" : "1.0 秒"), true);
@@ -93,7 +94,7 @@ namespace QuietScreen
             Skin.CardBox(g, c3, Dpi.F(16));
             float ry3 = c3.Y + Dpi.F(6);
             Row(g, c3, ref ry3, "数据与日志", Program.DataDir, "打开", false);
-            Row(g, c3, ref ry3, "版本", "2.0.0 · 本地构建", "", false);
+            Row(g, c3, ref ry3, "版本", AppState.Version + " · 本地构建", "", false);
 
             y = c3.Bottom + Dpi.F(20);
             // 同 MonitorPage：y 已含 -Scroll，算上限时要加回，避免形成滚动反馈振荡

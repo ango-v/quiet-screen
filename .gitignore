@@ -23,3 +23,5 @@ Thumbs.db
 
 # 仓库页截图（本地存档，不入库）
 repo-*.png
+release-page*.png
+shots*/

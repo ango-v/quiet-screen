@@ -83,7 +83,10 @@ namespace QuietScreen
                 screens = next;
                 if (old != null && old != next) Brightness.Release(old);
             }
-            bt = ReadBluetooth();
+            List<string> audioNames = new List<string>();
+            for (int i = 0; i < mics.Count; i++) audioNames.Add(mics[i].Name);
+            for (int i = 0; i < spks.Count; i++) audioNames.Add(spks[i].Name);
+            bt = ReadBluetooth(audioNames);
             lastScan = DateTime.Now;
 
             int briOk = 0;
@@ -101,46 +104,149 @@ namespace QuietScreen
             return s.Substring(0, max - 1).TrimEnd() + "…";
         }
 
-        static List<string[]> ReadBluetooth()
+        /// <summary>
+        /// 蓝牙列表以系统配对表（BTHPORT）为准：配对过就在，不依赖当前有没有设备节点，
+        /// 所以断开不会被误判成"消失"，新配对刷新一下就出来。
+        /// 连接状态看两处：LE 设备的 GATT 服务树只在真连着时存在；音频设备则看它有没有出现在音频端点里。
+        /// </summary>
+        static List<string[]> ReadBluetooth(List<string> audioNames)
         {
-            List<string[]> list = new List<string[]>();
-            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, string> nameOf = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> connected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            // 1) 当前设备节点
             try
             {
                 using (ManagementObjectSearcher s = new ManagementObjectSearcher(
-                    "SELECT Name, DeviceID, Status, PNPClass FROM Win32_PnPEntity "
+                    "SELECT Name, DeviceID FROM Win32_PnPEntity "
                     + "WHERE PNPClass = 'Bluetooth' OR PNPClass = 'BTHLEDevice' OR PNPClass = 'BTHENUM'"))
                 {
                     foreach (ManagementObject o in s.Get())
                     {
                         string nm = o["Name"] as string;
                         string id = o["DeviceID"] as string;
-                        if (string.IsNullOrEmpty(nm) || string.IsNullOrEmpty(id)) continue;
+                        if (string.IsNullOrEmpty(id)) continue;
+                        string addr = AddrOf(id);
+                        if (addr.Length != 12) continue;
 
-                        // 只要真正的设备节点（BTHENUM\Dev_xxx / BTHLE\Dev_xxx），
-                        // 排除 {GUID} 形式的 GATT 服务节点与 RFCOMM 虚拟适配器，
-                        // 否则列表里会塞满"通用访问配置文件""通用属性配置文件"这类服务名
-                        bool isDevice = id.IndexOf("\\Dev_", StringComparison.OrdinalIgnoreCase) > 0;
-                        if (!isDevice) continue;
+                        // {GUID}_DEV_ 这种 GATT 服务节点，只有链路真的建立时才会枚举出来
+                        if (id.StartsWith("BTHLEDEVICE", StringComparison.OrdinalIgnoreCase))
+                        {
+                            connected.Add(addr);
+                            continue;
+                        }
                         if (id.IndexOf("RFCOMM", StringComparison.OrdinalIgnoreCase) >= 0) continue;
                         if (id.IndexOf("TDI", StringComparison.OrdinalIgnoreCase) >= 0) continue;
-                        if (!seen.Add(nm)) continue;
-
-                        string st = o["Status"] as string;
-                        string state = "已配对";
-                        if (!string.IsNullOrEmpty(st) && st != "OK") state = st == "Error" ? "异常" : st;
-                        list.Add(new string[] { nm, state });
-                        if (list.Count >= 16) break;
+                        if (id.IndexOf("\\Dev_", StringComparison.OrdinalIgnoreCase) <= 0) continue;
+                        if (!string.IsNullOrEmpty(nm) && !nameOf.ContainsKey(addr)) nameOf[addr] = nm;
                     }
                 }
             }
-            catch (Exception ex) { Log.I("bt: " + ex.Message); }
+            catch (Exception ex) { Log.I("bt pnp: " + ex.Message); }
+
+            // 2) 配对表：项名就是 12 位蓝牙地址，Name 是 UTF-8 字节串
+            List<string[]> list = new List<string[]>();
+            try
+            {
+                using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                    "SYSTEM\\CurrentControlSet\\Services\\BTHPORT\\Parameters\\Devices"))
+                {
+                    if (k != null)
+                    {
+                        string[] subs = k.GetSubKeyNames();
+                        for (int i = 0; i < subs.Length; i++)
+                        {
+                            string addr = subs[i].ToLowerInvariant();
+                            if (addr.Length != 12) continue;
+                            string nm = null;
+                            using (Microsoft.Win32.RegistryKey d = k.OpenSubKey(subs[i]))
+                            {
+                                if (d != null)
+                                {
+                                    byte[] raw = d.GetValue("Name") as byte[];
+                                    if (raw != null && raw.Length > 0)
+                                        nm = System.Text.Encoding.UTF8.GetString(raw).TrimEnd('\0').Trim();
+                                }
+                            }
+                            if (string.IsNullOrEmpty(nm)) nameOf.TryGetValue(addr, out nm);
+                            if (string.IsNullOrEmpty(nm)) continue;
+                            list.Add(new string[] { nm, StateOf(addr, nm, connected, audioNames) });
+                        }
+                    }
+                }
+            }
+            catch (Exception ex) { Log.I("bt reg: " + ex.Message); }
+
+            if (list.Count == 0)
+            {
+                foreach (KeyValuePair<string, string> kv in nameOf)
+                    list.Add(new string[] { kv.Value, StateOf(kv.Key, kv.Value, connected, audioNames) });
+            }
+
+            // 同名合并：双模键鼠会同时占经典与 LE 两个地址，用户眼里就是一个设备
+            Dictionary<string, int> at = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            List<string[]> merged = new List<string[]>();
+            for (int i = 0; i < list.Count; i++)
+            {
+                int pos;
+                if (at.TryGetValue(list[i][0], out pos))
+                {
+                    if (list[i][1] == "已连接") merged[pos][1] = "已连接";
+                    continue;
+                }
+                at[list[i][0]] = merged.Count;
+                merged.Add(list[i]);
+            }
+            list = merged;
+
+            list.Sort(delegate(string[] a, string[] b)
+            {
+                int ra = a[1] == "已连接" ? 0 : 1;
+                int rb = b[1] == "已连接" ? 0 : 1;
+                if (ra != rb) return ra - rb;
+                return string.Compare(a[0], b[0], StringComparison.OrdinalIgnoreCase);
+            });
+            if (list.Count > 16) list.RemoveRange(16, list.Count - 16);
             return list;
+        }
+
+        static string StateOf(string addr, string name, HashSet<string> connected, List<string> audioNames)
+        {
+            if (connected.Contains(addr)) return "已连接";
+            if (audioNames != null && !string.IsNullOrEmpty(name))
+            {
+                for (int i = 0; i < audioNames.Count; i++)
+                {
+                    string an = audioNames[i];
+                    if (string.IsNullOrEmpty(an)) continue;
+                    if (an.IndexOf(name, StringComparison.OrdinalIgnoreCase) >= 0) return "已连接";
+                }
+            }
+            return "已配对";
+        }
+
+        /// <summary>从 DeviceID 里抠出 12 位蓝牙地址；GUID 里的 12 位片段前面是 '-'，不会误命中。</summary>
+        static string AddrOf(string id)
+        {
+            for (int i = 1; i + 12 <= id.Length; i++)
+            {
+                char prev = id[i - 1];
+                if (prev != '_' && prev != '\\' && prev != '&') continue;
+                bool ok = true;
+                for (int k = 0; k < 12; k++)
+                {
+                    if (!Uri.IsHexDigit(id[i + k])) { ok = false; break; }
+                }
+                if (!ok) continue;
+                if (i + 12 < id.Length && Uri.IsHexDigit(id[i + 12])) continue;
+                return id.Substring(i, 12).ToLowerInvariant();
+            }
+            return "";
         }
 
         public override void Draw(Graphics g, RectangleF v)
         {
-            if ((DateTime.Now - lastScan).TotalSeconds > 30 && !scanning) Rescan(true);
+            if ((DateTime.Now - lastScan).TotalSeconds > 8 && !scanning) Rescan(true);
 
             micHits.Clear(); spkHits.Clear(); briHits.Clear();
 
@@ -312,7 +418,7 @@ namespace QuietScreen
                 Skin.TextL(g, bt[i][0], Skin.F(12f), Skin.Ink,
                     new RectangleF(cBt.X + pad + Dpi.F(22), ry, cBt.Width - pad * 2 - Dpi.F(90), Dpi.F(22)));
                 Skin.TextR(g, bt[i][1], Skin.F(11f),
-                    bt[i][1] == "异常" ? Color.FromArgb(214, 92, 74) : Skin.Ink3,
+                    bt[i][1] == "已连接" ? Skin.P1 : Skin.Ink3,
                     new RectangleF(cBt.Right - pad - Dpi.F(66), ry, Dpi.F(66), Dpi.F(22)));
             }
             y = cBt.Bottom + Dpi.F(12);
@@ -328,13 +434,13 @@ namespace QuietScreen
                 g.FillRectangle(b, foot);
 
             string tip = scanning ? "正在读取设备…"
-                       : "设备变化后自动刷新 · " + lastScan.ToString("HH:mm:ss");
+                       : "每 8 秒自动刷新 · 上次 " + lastScan.ToString("HH:mm:ss");
             Skin.TextL(g, tip, Skin.F(10.5f), Skin.Ink3,
-                new RectangleF(foot.X + Dpi.F(2), foot.Y, foot.Width - Dpi.F(96), foot.Height));
+                new RectangleF(foot.X + Dpi.F(2), foot.Y, foot.Width - Dpi.F(112), foot.Height));
 
-            rRefresh = new RectangleF(foot.Right - Dpi.F(74), foot.Y + Dpi.F(7), Dpi.F(74), Dpi.F(28));
-            Theme.Fill(g, rRefresh, Dpi.F(14), Skin.Pill);
-            Skin.TextC(g, scanning ? "读取中" : "刷新", Skin.F(11f), Skin.Ink2, rRefresh);
+            rRefresh = new RectangleF(foot.Right - Dpi.F(92), foot.Y + Dpi.F(6), Dpi.F(92), Dpi.F(30));
+            Theme.Fill(g, rRefresh, Dpi.F(15), Skin.Pill);
+            Skin.TextC(g, scanning ? "读取中…" : "刷新设备", Skin.F(11.5f), Skin.Ink, rRefresh);
 
             // 同 MonitorPage：y 已含 -Scroll，算上限时要加回，避免形成滚动反馈振荡
             ScrollMax = Math.Max(0, (y + Scroll) - (v.Bottom - footH) + Dpi.F(8));
