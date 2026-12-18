@@ -61,7 +61,6 @@ namespace QuietScreen
         int appearDir;
 
         NotifyIcon tray;
-        bool reallyClose;
 
         // 截图自检
         public string ShotPath;
@@ -307,7 +306,6 @@ namespace QuietScreen
                         }
                     }
                     catch (Exception ex) { Log.I("shot: " + ex.Message); }
-                    reallyClose = true;
                     Close();
                 };
                 shot.Start();
@@ -362,7 +360,6 @@ namespace QuietScreen
                 m.Items.Add(new ToolStripSeparator());
                 m.Items.Add("退出", null, delegate
                 {
-                    reallyClose = true;
                     Close();
                 });
                 tray.ContextMenuStrip = m;
@@ -913,7 +910,7 @@ namespace QuietScreen
             if (rSide.Contains(e.Location)) { SetExpanded(!Expanded); return; }
             if (rTheme.Contains(e.Location)) { ToggleNight(); return; }
             if (rMin.Contains(e.Location)) { MinimizeToTaskbar(); return; }
-            if (rClose.Contains(e.Location)) { reallyClose = true; Close(); return; }
+            if (rClose.Contains(e.Location)) { Close(); return; }
 
             if (Expanded)
             {
