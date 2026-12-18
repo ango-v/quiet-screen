@@ -56,8 +56,9 @@ namespace QuietScreen
             float segW = Math.Min(Dpi.F(240), w);
             rSeg = new RectangleF(cx - segW / 2f, v.Y + Dpi.F(6), segW, Dpi.F(34));
 
-            rCard = new RectangleF(v.X, rSeg.Bottom + Dpi.F(14), w, Dpi.F(Host.Expanded ? 262 : 246));
-            rowH = Dpi.F(Host.Expanded ? 50 : 46);
+            float et = Host.ExpandT;
+            rCard = new RectangleF(v.X, rSeg.Bottom + Dpi.F(14), w, Dpi.F(246f + 16f * et));
+            rowH = Dpi.F(46f + 4f * et);
 
             rHint = new RectangleF(v.X, rCard.Bottom + Dpi.F(8), w, Dpi.F(16));
 
@@ -65,8 +66,8 @@ namespace QuietScreen
             rAfter = new RectangleF(v.X + Dpi.F(4), rHint.Bottom + Dpi.F(16), w - Dpi.F(8), Dpi.F(30));
             rAfterSeg = new RectangleF(rAfter.Right - afterW, rAfter.Y + Dpi.F(1), afterW, Dpi.F(28));
 
-            float ctaW = Host.Expanded ? Math.Min(Dpi.F(520), w) : w;
-            float ctaH = Dpi.F(Host.Expanded ? 56 : 50);
+            float ctaW = Math.Min(Dpi.F(520), w);
+            float ctaH = Dpi.F(50f + 6f * et);
             rCta = new RectangleF(cx - ctaW / 2f, v.Bottom - ctaH - Dpi.F(26), ctaW, ctaH);
             rStatus = new RectangleF(v.X, rCta.Bottom + Dpi.F(9), w, Dpi.F(18));
         }
@@ -161,7 +162,7 @@ namespace QuietScreen
                     else
                     {
                         string s = val.ToString("00");
-                        Font fn = Skin.NumB(Dpi.F(Host.Expanded ? 42 : 36));
+                        Font fn = Skin.NumB(Dpi.F(36f + 6f * Host.ExpandT));
                         Skin.TextC(g, s, fn, Color.FromArgb(alpha, Skin.Ink),
                             new RectangleF(-Dpi.F(90), -rowH / 2f - Dpi.F(1f), Dpi.F(180), rowH));
 

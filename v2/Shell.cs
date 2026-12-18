@@ -21,6 +21,17 @@ namespace QuietScreen
         public bool Expanded;
         public float NightAnim;
 
+        /// <summary>展开进度 0..1。页面要跟着窗口一起长，别按布尔值一刀切。</summary>
+        public float ExpandT { get { return expandT; } }
+
+        // 展开/收起：一条 0→1 的连续进度同时驱动窗口尺寸、侧栏宽度和标题，
+        // 三者同一帧一起走，才不会出现「窗子已经变宽、内容还是旧的」那种割裂。
+        float expandT;
+        float expandFrom, expandTo;
+        DateTime expandStart;
+        bool expandAnim;
+        const float ExpandMs = 0.34f;
+
         // 布局结果
         public RectangleF Rail, Main, Head, View;
         RectangleF rBrand, rSide, rTheme, rMin, rClose;
@@ -93,6 +104,7 @@ namespace QuietScreen
             Skin.SetSkin(AppState.Skin);
             Skin.SetNight(AppState.Night);
             NightAnim = Skin.Night;
+            expandT = Expanded ? 1f : 0f;
             LoadBg();
 
             Pages[0] = new TimerPage();
@@ -440,11 +452,11 @@ namespace QuietScreen
         public void LayoutAll()
         {
             float w = ClientSize.Width, h = ClientSize.Height;
-            Rail = new RectangleF(0, 0, Expanded ? Dpi.F(RailW) : 0, h);
+            Rail = new RectangleF(0, 0, Dpi.F(RailW) * expandT, h);
             Main = new RectangleF(Rail.Right, 0, w - Rail.Right, h);
 
-            float padX = Dpi.F(Expanded ? 20 : 16);
-            float headY = Dpi.F(Expanded ? 16 : 14);
+            float padX = Dpi.F(16f + 4f * expandT);
+            float headY = Dpi.F(14f + 2f * expandT);
             float headH = Dpi.F(Expanded ? 26 : 26);
 
             Head = new RectangleF(Main.X + padX, headY, Main.Width - padX * 2, headH);
@@ -472,17 +484,57 @@ namespace QuietScreen
         public void SetExpanded(bool on)
         {
             if (Expanded == on) return;
-            Rectangle wa = Screen.FromControl(this).WorkingArea;
-            int cx = Left + Width / 2, cy = Top + Height / 2;
             Expanded = on;
-            ClientSize = on ? WideSize() : CompactSize();
-            Left = cx - Width / 2;
-            Top = cy - Height / 2;
-            if (Left < wa.Left) Left = wa.Left + Dpi.I(8);
-            if (Top < wa.Top) Top = wa.Top + Dpi.I(8);
+
+            if (ShotPath != null)
+            {
+                // 截图要的是稳定的一帧，不跑动画
+                expandAnim = false;
+                expandT = on ? 1f : 0f;
+                ApplyExpandRect(expandT);
+                LayoutAll();
+                Invalidate();
+                return;
+            }
+
+            expandFrom = expandT;
+            expandTo = on ? 1f : 0f;
+            expandStart = DateTime.Now;
+            expandAnim = true;
+        }
+
+        /// <summary>先慢、中段加速、柔收尾：iOS 抽屉/弹层的标准观感，比纯减速更「不冲」。</summary>
+        static float EaseInOutCubic(float t)
+        {
+            if (t <= 0f) return 0f;
+            if (t >= 1f) return 1f;
+            if (t < 0.5f) return 4f * t * t * t;
+            float u = -2f * t + 2f;
+            return 1f - u * u * u / 2f;
+        }
+
+        /// <summary>
+        /// 按进度把窗口放到紧凑与宽版之间，中心点钉住不动；
+        /// 展开不是「跳一下」，而是从中间往两边长出去。
+        /// </summary>
+        void ApplyExpandRect(float t)
+        {
+            Size cs = CompactSize(), ws = WideSize();
+            int w = (int)Math.Round(cs.Width + (ws.Width - cs.Width) * t);
+            int h = (int)Math.Round(cs.Height + (ws.Height - cs.Height) * t);
+            int cx = Left + Width / 2, cy = Top + Height / 2;
+
+            ClientSize = new Size(w, h);
             LayoutAll();
-            if (!on) Go(0);
-            Invalidate();
+
+            Rectangle wa = Screen.FromControl(this).WorkingArea;
+            int l = cx - Width / 2, tp = cy - Height / 2;
+            int m = Dpi.I(8);
+            if (l < wa.Left + m) l = wa.Left + m;
+            if (tp < wa.Top + m) tp = wa.Top + m;
+            if (l + Width > wa.Right - m) l = wa.Right - m - Width;
+            if (tp + Height > wa.Bottom - m) tp = wa.Bottom - m - Height;
+            Location = new Point(l, tp);
         }
 
         public void Go(int i)
@@ -537,6 +589,26 @@ namespace QuietScreen
                 anim = true;
             }
             else if (NightAnim != target) { NightAnim = target; anim = true; }
+
+            if (expandAnim)
+            {
+                float et = (float)(DateTime.Now - expandStart).TotalSeconds / ExpandMs;
+                if (et >= 1f) { et = 1f; expandAnim = false; }
+                expandT = expandFrom + (expandTo - expandFrom) * EaseInOutCubic(et);
+                ApplyExpandRect(expandT);
+                // 收到一半以下再切回第一页：宽版页面的五列布局塞进窄窗会挤成一团
+                if (!Expanded && Cur != 0 && expandT < 0.55f) Go(0);
+                if (!expandAnim)
+                {
+                    // 动画期间背景一直拿旧图拉伸顶着，最后一帧按最终尺寸重建一次
+                    resizing = false;
+                    DropBackdrop();
+                    if (!Expanded) SaveCompactSize();
+                    if (resizeTimer != null) resizeTimer.Stop();
+                    Invalidate();
+                }
+                anim = true;
+            }
 
             if (appearDir > 0 && appear < 1f) { appear = Math.Min(1f, appear + 0.09f); anim = true; }
 
@@ -788,11 +860,19 @@ namespace QuietScreen
                 ? System.Diagnostics.Stopwatch.StartNew() : null;
 
             if (resizing && bgFlat != null)
-                g.DrawImage(bgFlat, new RectangleF(0, 0, ClientSize.Width, ClientSize.Height));
+            {
+                // 尺寸在变的过程中没法每帧重建背景（渐变 + 两枚光晕太贵），
+                // 就拿旧图等比铺满；直接用 DrawImage 拉满是横竖各自缩放，长宽比一变就歪。
+                float sc = Math.Max(ClientSize.Width / (float)bgFlat.Width,
+                                    ClientSize.Height / (float)bgFlat.Height);
+                float dw = bgFlat.Width * sc, dh = bgFlat.Height * sc;
+                g.DrawImage(bgFlat, new RectangleF((ClientSize.Width - dw) / 2f,
+                                                   (ClientSize.Height - dh) / 2f, dw, dh));
+            }
             else
                 g.DrawImageUnscaled(Backdrop(), 0, 0);
 
-            if (Expanded) DrawRail(g);
+            if (Rail.Width > Dpi.F(3)) DrawRail(g);
 
             DrawHead(g);
 
@@ -821,6 +901,10 @@ namespace QuietScreen
 
         void DrawRail(Graphics g)
         {
+            // 展开途中侧栏是窄带：内容按最终位置画、用侧栏矩形裁，
+            // 看起来就是整块面板从左边推出来，而不是图标一个个跳。
+            GraphicsState rs = g.Save();
+            g.SetClip(Rail);
             Theme.Fill(g, Rail, 0, Skin.Rail);
             using (Pen p = new Pen(Skin.Hair, 1f))
                 g.DrawLine(p, Rail.Right - 0.5f, 0, Rail.Right - 0.5f, Rail.Height);
@@ -850,6 +934,7 @@ namespace QuietScreen
             RectangleF vr = new RectangleF(0, Rail.Bottom - Dpi.F(26), Rail.Width, Dpi.F(14));
             Skin.TextC(g, "v" + AppState.Version, Skin.F(8.5f),
                 Skin.Night > .5f ? Color.FromArgb(112, 118, 136) : Color.FromArgb(146, 151, 168), vr);
+            g.Restore(rs);
         }
 
         public static string NavIcon(int i)
@@ -873,9 +958,15 @@ namespace QuietScreen
             Ico.Draw(g, "collapse", new RectangleF(rSide.X + Dpi.F(4.5f), rSide.Y + Dpi.F(4.5f), Dpi.F(17), Dpi.F(17)),
                      Color.FromArgb((int)(255 * (0.6f + hs * 0.4f)), Skin.Ink2), Dpi.F(1.6f));
 
-            string title = Expanded ? Pages[Cur].Title : "静屏";
-            Skin.TextL(g, title, Skin.FB(Expanded ? 17f : 15f), Skin.Ink,
-                new RectangleF(rSide.Right + Dpi.F(10), Head.Y, Dpi.F(300), Head.Height));
+            // 标题：紧凑态是产品名，宽版是页名。两段错开淡、中间留一小段空档，
+            // 直接交叉会两个字重影；字号全程不变，免得缩放中字体跳。
+            RectangleF tr = new RectangleF(rSide.Right + Dpi.F(10), Head.Y, Dpi.F(320), Head.Height);
+            float aProduct = expandT <= 0.32f ? 1f : Math.Max(0f, 1f - (expandT - 0.32f) / 0.24f);
+            float aPage = expandT <= 0.62f ? 0f : Math.Min(1f, (expandT - 0.62f) / 0.38f);
+            if (aProduct > 0.01f)
+                Skin.TextL(g, "静屏", Skin.FB(16f), Color.FromArgb((int)(255 * aProduct), Skin.Ink), tr);
+            if (aPage > 0.01f)
+                Skin.TextL(g, Pages[Cur].Title, Skin.FB(16f), Color.FromArgb((int)(255 * aPage), Skin.Ink), tr);
 
             // 右侧三键
             HeadBtn(g, rTheme, Skin.Night > .5f ? "moon" : "sun", hoverTheme);
