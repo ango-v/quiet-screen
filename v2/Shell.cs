@@ -31,6 +31,7 @@ namespace QuietScreen
         DateTime expandStart;
         bool expandAnim;
         const float ExpandMs = 0.34f;
+        int layoutW, layoutH;   // 本帧布局依据的客户区尺寸（动画中 ClientSize 会滞后一帧）
 
         // 布局结果
         public RectangleF Rail, Main, Head, View;
@@ -234,7 +235,7 @@ namespace QuietScreen
             {
                 try
                 {
-                    float rad = Dpi.F(Expanded ? 18 : 22);
+                    float rad = Dpi.F(22f - 4f * expandT);
                     using (GraphicsPath p = Theme.Round(new RectangleF(0, 0, Width, Height), rad))
                     {
                         Region old = Region;
@@ -404,6 +405,9 @@ namespace QuietScreen
             // 最小化时窗口尺寸会塌成 0，此时重排会算出负宽度，直接跳过；还原时还会再触发一次
             if (WindowState == FormWindowState.Minimized) return;
             if (ClientSize.Width < 120 || ClientSize.Height < 120) return;
+            // 展开动画期间不走这里：系统这条路径拿到的 ClientSize 可能还是上一帧的值，
+            // 会把 UiTick 刚排好的布局盖回去，表现就是内容比窗口大一圈。
+            if (expandAnim) return;
             LayoutAll();
             // 拖边框的过程中不重建背景位图（一次要画渐变 + 两枚光晕，会掉帧），
             // 先拿旧背景拉伸顶上，停手 160ms 后再按新尺寸重建一次。
@@ -451,7 +455,17 @@ namespace QuietScreen
 
         public void LayoutAll()
         {
-            float w = ClientSize.Width, h = ClientSize.Height;
+            LayoutAll(ClientSize.Width, ClientSize.Height);
+        }
+
+        /// <summary>
+        /// 显式尺寸版：动画帧里刚 set 完 ClientSize，读回来可能还是上一帧的值，
+        /// 内容会比窗口大一圈（右侧被裁）。所以直接把这一帧的目标尺寸喂进来。
+        /// </summary>
+        void LayoutAll(int cw, int ch)
+        {
+            layoutW = cw; layoutH = ch;
+            float w = cw, h = ch;
             Rail = new RectangleF(0, 0, Dpi.F(RailW) * expandT, h);
             Main = new RectangleF(Rail.Right, 0, w - Rail.Right, h);
 
@@ -525,7 +539,7 @@ namespace QuietScreen
             int cx = Left + Width / 2, cy = Top + Height / 2;
 
             ClientSize = new Size(w, h);
-            LayoutAll();
+            LayoutAll(w, h);
 
             Rectangle wa = Screen.FromControl(this).WorkingArea;
             int l = cx - Width / 2, tp = cy - Height / 2;
@@ -606,6 +620,13 @@ namespace QuietScreen
                     if (!Expanded) SaveCompactSize();
                     if (resizeTimer != null) resizeTimer.Stop();
                     Invalidate();
+                }
+                else
+                {
+                    // 窗口尺寸和内容必须在同一帧落地：只 Invalidate 会晚一拍，
+                    // 动画里就成了「边框先走、内容追着跑」，看着发飘。
+                    Invalidate();
+                    Update();
                 }
                 anim = true;
             }
@@ -854,7 +875,7 @@ namespace QuietScreen
             Theme.Smooth(g);
             TextSelect.FrameBegin();   // 本帧的可选文本从零开始登记
 
-            RectangleF full = new RectangleF(0, 0, ClientSize.Width, ClientSize.Height);
+            RectangleF full = new RectangleF(0, 0, layoutW, layoutH);
 
             System.Diagnostics.Stopwatch sw = Program.PerfLog
                 ? System.Diagnostics.Stopwatch.StartNew() : null;
@@ -863,11 +884,11 @@ namespace QuietScreen
             {
                 // 尺寸在变的过程中没法每帧重建背景（渐变 + 两枚光晕太贵），
                 // 就拿旧图等比铺满；直接用 DrawImage 拉满是横竖各自缩放，长宽比一变就歪。
-                float sc = Math.Max(ClientSize.Width / (float)bgFlat.Width,
-                                    ClientSize.Height / (float)bgFlat.Height);
+                float sc = Math.Max(layoutW / (float)bgFlat.Width,
+                                    layoutH / (float)bgFlat.Height);
                 float dw = bgFlat.Width * sc, dh = bgFlat.Height * sc;
-                g.DrawImage(bgFlat, new RectangleF((ClientSize.Width - dw) / 2f,
-                                                   (ClientSize.Height - dh) / 2f, dw, dh));
+                g.DrawImage(bgFlat, new RectangleF((layoutW - dw) / 2f,
+                                                   (layoutH - dh) / 2f, dw, dh));
             }
             else
                 g.DrawImageUnscaled(Backdrop(), 0, 0);
