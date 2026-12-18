@@ -66,7 +66,7 @@ namespace QuietScreen
         public override void OnMove(PointF p)
         {
             int h = MiniHit(p);
-            if (h != hoverMini) { hoverMini = h; Host.Invalidate(); }
+            if (h != hoverMini) { hoverMini = h; Host.Redraw(); }
         }
 
         static void DrawGoArrow(Graphics g, RectangleF r, Color c)
@@ -963,20 +963,20 @@ namespace QuietScreen
             if (rSpeed.Contains(p))
             {
                 if (!Probe.SpeedBusy) Probe.StartSpeedTest();
-                Host.Invalidate();
+                Host.Redraw();
                 return;
             }
             if (rPubBtn.Contains(p))
             {
                 if (!Probe.PubBusy) Probe.FetchPublic();
-                Host.Invalidate();
+                Host.Redraw();
                 return;
             }
             if (rAuto.Contains(p))
             {
                 AppState.AutoOffOnTransfer = !AppState.AutoOffOnTransfer;
                 AppState.Save();
-                Host.Invalidate();
+                Host.Redraw();
             }
         }
 

@@ -42,7 +42,8 @@ namespace QuietScreen
 
         public DevicePage()
         {
-            Rescan(false);
+            // 音频 + 显示器 DDC 这一套启动时要半秒，先让界面出来，后台再枚举
+            Rescan(true);
         }
 
         public void Rescan(bool async)
@@ -58,10 +59,11 @@ namespace QuietScreen
                 scanning = false;
                 try
                 {
+                    if (Host != null && Host.IsHandleCreated)
                     Host.BeginInvoke(new MethodInvoker(delegate
                     {
                         briLiveIdx = -1;       // 已经读回真实值，本地预览可以退休了
-                        Host.Invalidate();
+                        Host.Redraw();
                     }));
                 }
                 catch { }
@@ -486,13 +488,13 @@ namespace QuietScreen
             {
                 toast = "上一台还在切换…";
                 toastStamp = DateTime.Now;
-                Host.Invalidate();
+                Host.Redraw();
                 return;
             }
             switching = true;
             toast = "正在切到「" + Cut(ep.Name, 18) + "」…";
             toastStamp = DateTime.Now;
-            Host.Invalidate();
+            Host.Redraw();
 
             string id = ep.Id;
             Thread t = new Thread(delegate()
@@ -503,6 +505,7 @@ namespace QuietScreen
                 switching = false;
                 try
                 {
+                    if (Host != null && Host.IsHandleCreated)
                     Host.BeginInvoke(new MethodInvoker(delegate()
                     {
                         toast = ok ? ("已切为默认" + label) : ("切换失败 · 系统拒绝换" + label);
@@ -552,7 +555,7 @@ namespace QuietScreen
                         briLiveIdx = kv.Value;
                         briLive = v;
                         PushBrightness(kv.Value, v);
-                        Host.Invalidate();
+                        Host.Redraw();
                     }
                     Host.Capture = true;
                     return;
@@ -579,7 +582,7 @@ namespace QuietScreen
                     briLiveIdx = dragBri;
                     briLive = v;
                     PushBrightness(dragBri, v);
-                    Host.Invalidate();
+                    Host.Redraw();
                 }
                 return;
             }

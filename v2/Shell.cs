@@ -30,9 +30,31 @@ namespace QuietScreen
         float expandFrom, expandTo;
         DateTime expandStart;
         bool expandAnim;
+        public bool SelfTest;
+        int dbgFrames; double dbgSum, dbgMax; DateTime dbgStart;
+
+        void DbgPerf(string tag)
+        {
+            double span = (DateTime.Now - dbgStart).TotalMilliseconds;
+            System.IO.File.AppendAllText(System.IO.Path.GetTempPath() + "qs_perf.txt",
+                tag + " frames=" + dbgFrames + " span=" + span.ToString("0") + "ms avg="
+                + (dbgFrames > 0 ? dbgSum / dbgFrames : 0).ToString("0.0") + "ms max="
+                + dbgMax.ToString("0.0") + "ms\r\n");
+            dbgFrames = 0; dbgSum = 0; dbgMax = 0; dbgStart = DateTime.Now;
+        }
         const float ExpandMs = 0.34f;
-        int layoutW, layoutH;   // 本帧布局依据的客户区尺寸（动画中 ClientSize 会滞后一帧）
-        int curX, curY;         // 动画期间的真实窗口位置（SetWindowPos 之后 WinForms 属性会滞后）
+        int layoutW, layoutH;   // 本帧布局依据的可见区尺寸（动画中 ClientSize 会滞后一帧）
+        int curX, curY;         // 非动画时的真实窗口左上角
+
+        // ---- 展开动画的几何模型 ----
+        // 动画期间窗口位置和尺寸一个字都不改，恒定停在「宽版大框」上；变的是窗口内的
+        // 可见矩形（regX/regY/regW/regH），用 Window Region 裁出来。
+        // 之所以这么绕：只要每帧去挪窗口，DWM 就会把上一帧的位图按新位置搬一次，
+        // 新内容永远晚一帧到，跑起来就是拖影 + 边缘抖 —— 这不是掉帧，是窗口动画的物理上限。
+        // 窗口钉死之后，DWM 只有一张不动的位图和一块会变的裁剪区，不存在「搬图晚一拍」。
+        int regX, regY, regW, regH;
+        int frameX, frameY, frameW, frameH;
+        bool framed;
 
         // 布局结果
         public RectangleF Rail, Main, Head, View;
@@ -64,6 +86,70 @@ namespace QuietScreen
         const uint MOD_CTRL = 0x0002, MOD_SHIFT = 0x0004, MOD_NOREPEAT = 0x4000;
         const uint VK_OEM_3 = 0xC0;
         public bool HotKeyOk;
+
+        // 键盘钩子兜底：Ctrl+Shift 常被输入法/系统当"切换输入语言"先吃掉，
+        // RegisterHotKey 明明注册成功，按下却不来消息。钩子能先拿到按键。
+        delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
+        [DllImport("user32.dll", SetLastError = true)]
+        static extern IntPtr SetWindowsHookExW(int idHook, LowLevelKeyboardProc lpfn, IntPtr hMod, uint dwThreadId);
+        [DllImport("user32.dll")]
+        static extern bool UnhookWindowsHookEx(IntPtr hhk);
+        [DllImport("user32.dll")]
+        static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+        [DllImport("user32.dll")]
+        static extern short GetAsyncKeyState(int vKey);
+        [DllImport("kernel32.dll", CharSet = CharSet.Auto)]
+        static extern IntPtr GetModuleHandle(string lpModuleName);
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct KBDLLHOOKSTRUCT
+        {
+            public uint vkCode, scanCode, flags, time;
+            public IntPtr dwExtraInfo;
+        }
+
+        IntPtr hookHandle;
+        LowLevelKeyboardProc hookProc;   // 必须留住引用，否则被回收后钩子直接失效
+        static DateTime lastHk = DateTime.MinValue;
+        static ShellForm hookOwner;
+
+        IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
+        {
+            try
+            {
+                if (nCode >= 0 && (wParam == (IntPtr)0x0100 || wParam == (IntPtr)0x0104))
+                {
+                    KBDLLHOOKSTRUCT k = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
+                    if (k.vkCode == VK_OEM_3
+                        && (GetAsyncKeyState(0x11) & 0x8000) != 0   // Ctrl
+                        && (GetAsyncKeyState(0x10) & 0x8000) != 0)  // Shift
+                    {
+                        ShellForm o = hookOwner;
+                        if (o != null && (DateTime.Now - lastHk).TotalMilliseconds > 250)
+                        {
+                            lastHk = DateTime.Now;
+                            try { o.BeginInvoke(new MethodInvoker(o.ShowUp)); }
+                            catch { }
+                        }
+                    }
+                }
+            }
+            catch { }
+            return CallNextHookEx(hookHandle, nCode, wParam, lParam);
+        }
+
+        void InstallHook()
+        {
+            if (hookHandle != IntPtr.Zero) return;
+            try
+            {
+                hookProc = new LowLevelKeyboardProc(HookCallback);
+                hookOwner = this;
+                hookHandle = SetWindowsHookExW(13, hookProc, GetModuleHandle(null), 0);
+                Log.I("kbdhook=" + (hookHandle != IntPtr.Zero));
+            }
+            catch (Exception ex) { Log.I("kbdhook err " + ex.Message); }
+        }
         float hoverSide, hoverTheme, hoverMin, hoverClose;
         float[] hoverNav = new float[5];
         bool pressedNav;
@@ -89,7 +175,7 @@ namespace QuietScreen
         public ShellForm()
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
-                   | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+                   | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Opaque, true);
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
             Text = "静屏";
@@ -110,16 +196,17 @@ namespace QuietScreen
             expandT = Expanded ? 1f : 0f;
             LoadBg();
 
-            Pages[0] = new TimerPage();
-            Pages[1] = new MonitorPage();
-            Pages[2] = new ProcessPage();
-            Pages[3] = new DevicePage();
-            Pages[4] = new SettingsPage();
-            for (int i = 0; i < Pages.Length; i++) Pages[i].Host = this;
+            Pages[0] = new TimerPage();            Pages[1] = new MonitorPage();            Pages[2] = new ProcessPage();            Pages[3] = new DevicePage();            Pages[4] = new SettingsPage();            for (int i = 0; i < Pages.Length; i++) Pages[i].Host = this;
 
-            ClientSize = Expanded ? WideSize() : CompactSize();
+            // 窗口本身就是一块固定大小的画布（宽版尺寸），可见区由 Region 从中间裁出来。
+            // 这样展开/收起全程不换窗口尺寸，合成器拿不到中间态，也就没有那一闪。
+            Size cs0 = CompactSize(), ws0 = WideSize();
+            ClientSize = ws0;
             curX = Left; curY = Top;
-            LayoutAll();
+            regX = (ws0.Width - cs0.Width) / 2;
+            regY = (ws0.Height - cs0.Height) / 2;
+            regW = cs0.Width; regH = cs0.Height;
+            LayoutAll(regW, regH);
             PlaceOnTargetScreen();
 
             uiTimer = new Timer();
@@ -152,7 +239,7 @@ namespace QuietScreen
                     Probe.TickProcs();
                 }
                 catch { }
-                Invalidate();
+                Redraw();
             };
             warm.Start();
 
@@ -160,10 +247,25 @@ namespace QuietScreen
             BuildTray();
         }
 
+        // 分层窗口：整张画面由我们自己画好、带透明度提交，系统不做任何搬运或边框描边
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= Native.WS_EX_LAYERED;
+                return cp;
+            }
+        }
+
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
             ApplyCorners();
+            // Win11 会给每个窗口描一圈 1px 边框，圆角自绘窗口上就是一道白缝
+            try { int none = unchecked((int)0xFFFFFFFE); Native.DwmSetWindowAttribute(Handle, 34, ref none, 4); } catch { }
+            // 关掉 DWM 自带的窗口过渡：首次展开时它会插一段淡入/伸展，表现为边上闪一下
+            try { int noT = 1; Native.DwmSetWindowAttribute(Handle, 3, ref noT, 4); } catch { }
 
             // 窗口图标必须自己给。任务栏取的不是 exe 里的资源，而是窗口图标（WM_GETICON），
             // 不给的话会沿用系统按 exe 缓存的那张旧图，改了 logo 任务栏也不会变。
@@ -186,7 +288,8 @@ namespace QuietScreen
 
             try { HotKeyOk = RegisterHotKey(Handle, HK_ID, MOD_CTRL | MOD_SHIFT | MOD_NOREPEAT, VK_OEM_3); }
             catch { HotKeyOk = false; }
-            Log.I("hotkey Ctrl+Shift+~ registered=" + HotKeyOk);
+            Log.I("hotkey Ctrl+Shift+~ registered=" + HotKeyOk + (HotKeyOk ? "" : " (守护占着，走键盘钩子)"));
+            InstallHook();
         }
         // ---------- 自定义背景 ----------
         Bitmap bgImg;
@@ -228,26 +331,22 @@ namespace QuietScreen
 
         void ApplyCorners()
         {
-            try
+            // 动画帧不归这里管：圆角由 ApplyRegion 按当前可见矩形切，窗口本身是个大框。
+            if (framed) return;
+            if (Expanded)
             {
-                int pref = Native.DWMWCP_ROUND;
-                int hr = Native.DwmSetWindowAttribute(Handle, Native.DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, 4);
-                if (hr != 0) throw new Exception("no dwm");
-            }
-            catch
-            {
+                // 铺满整窗：清裁剪，交给 DWM 圆角（抗锯齿的，比自己裁好看）
+                if (Region != null) { Region o = Region; Region = null; o.Dispose(); }
                 try
                 {
-                    float rad = Dpi.F(22f - 4f * expandT);
-                    using (GraphicsPath p = Theme.Round(new RectangleF(0, 0, layoutW, layoutH), rad))
-                    {
-                        Region old = Region;
-                        Region = new Region(p);
-                        if (old != null) old.Dispose();   // 不释放会漏 GDI 句柄，拖动时更容易闪
-                    }
+                    int pref = Native.DWMWCP_ROUND;
+                    Native.DwmSetWindowAttribute(Handle, Native.DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, 4);
                 }
                 catch { }
+                return;
             }
+            // 紧凑态只是大画布中间挖出来的一块，DWM 圆角认不出这块，得自己裁圆
+            ApplyRegion(Dpi.F(22f));
         }
 
         /// <summary>优先用非主屏（用户把主屏让给全屏游戏），只有一块屏时退回主屏。</summary>
@@ -262,7 +361,14 @@ namespace QuietScreen
         void PlaceOnTargetScreen()
         {
             Rectangle wa = TargetWorkArea();
-            Location = new Point(wa.X + (wa.Width - Width) / 2, wa.Y + (wa.Height - Height) / 2);
+            Size cs = CompactSize(), ws = WideSize();
+            int x = wa.X + (wa.Width - cs.Width) / 2 - (ws.Width - cs.Width) / 2;
+            int y = wa.Y + (wa.Height - cs.Height) / 2 - (ws.Height - cs.Height) / 2;
+            if (x < wa.X) x = wa.X;
+            if (y < wa.Y) y = wa.Y;
+            if (x + ws.Width > wa.Right) x = wa.Right - ws.Width;
+            if (y + ws.Height > wa.Bottom) y = wa.Bottom - ws.Height;
+            Location = new Point(x, y);
             Log.I("place " + Location.X + "," + Location.Y + " on wa "
                   + wa.X + "," + wa.Y + " " + wa.Width + "x" + wa.Height);
         }
@@ -276,7 +382,55 @@ namespace QuietScreen
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
+
+            // 预热：先按整块画布画一帧，让 DWM 把 900x620 的表面先分配好，再回到紧凑块。
+            // 不预热的话第一次展开要给新增区域现分配表面，边缘会露一下白。
+            // 这时入场遮罩还没抬起，用户看不到这一步。
+            try
+            {
+                int cw = ClientSize.Width, ch = ClientSize.Height;
+                if (Region != null) { Region o = Region; Region = null; o.Dispose(); }
+                LayoutAll(cw, ch);
+                Redraw();
+                Update();
+            }
+            catch { }
+            LayoutAll(regW, regH);
+            ApplyCorners();
+            Redraw();
+
             appearDir = 1;
+            if (SelfTest)
+            {
+                dbgStart = DateTime.Now;
+                Timer st = new Timer();
+                st.Interval = 1600;
+                st.Tick += delegate
+                {
+                    st.Stop(); st.Dispose();
+                    dbgFrames = 0; dbgSum = 0; dbgMax = 0; dbgStart = DateTime.Now;
+                    SetExpanded(true);
+                    Timer st2 = new Timer();
+                    st2.Interval = 2600;
+                    st2.Tick += delegate
+                    {
+                        st2.Stop(); st2.Dispose();
+                        DbgPerf("expand");
+                        SetExpanded(false);
+                        Timer st3 = new Timer();
+                        st3.Interval = 2200;
+                        st3.Tick += delegate
+                        {
+                            st3.Stop(); st3.Dispose();
+                            DbgPerf("collapse");
+                            Close();
+                        };
+                        st3.Start();
+                    };
+                    st2.Start();
+                };
+                st.Start();
+            }
             if (ShotPath != null)
             {
                 if (ShotWide) SetExpanded(true);
@@ -302,12 +456,12 @@ namespace QuietScreen
                     {
                         // 先空跑一帧把 ScrollMax 算出来，再按它设滚动位置，最后抓图
                         Pages[Cur].Scroll = 0;
-                        Invalidate();
+                        Redraw();
                         Update();
                         float maxScroll = Pages[Cur].ScrollMax;
                         Pages[Cur].Scroll = ShotScroll >= 9000 ? maxScroll
                                         : Math.Min(ShotScroll, maxScroll);
-                        Invalidate();
+                        Redraw();
                         Update();
                         // 文件名带 selall 时，顺带把整页文字抓出来核对一遍
                         if (ShotPath.IndexOf("selall") >= 0)
@@ -315,9 +469,16 @@ namespace QuietScreen
                             Log.I("alltext spans=" + TextSelect.Count
                                 + " text=[" + TextSelect.GetPageText().Replace("\r\n", " ⏎ ") + "]");
                         }
-                        using (Bitmap bmp = new Bitmap(Width, Height))
+                        using (Bitmap bmp = new Bitmap(Math.Max(1, ClientSize.Width), Math.Max(1, ClientSize.Height),
+                                   System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
                         {
-                            DrawToBitmap(bmp, new Rectangle(0, 0, Width, Height));
+                            using (Graphics sg = Graphics.FromImage(bmp))
+                            {
+                                sg.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+                                sg.Clear(Color.Transparent);
+                                sg.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceOver;
+                                PaintContent(sg);
+                            }
                             bmp.Save(ShotPath, System.Drawing.Imaging.ImageFormat.Png);
                         }
                     }
@@ -334,6 +495,7 @@ namespace QuietScreen
             AppState.Save();
             try { if (Pages[0] is TimerPage) ((TimerPage)Pages[0]).CancelCountdown(false); }
             catch { }
+            try { if (hookHandle != IntPtr.Zero) { UnhookWindowsHookEx(hookHandle); hookHandle = IntPtr.Zero; } } catch { }
             try { if (HotKeyOk) { UnregisterHotKey(Handle, HK_ID); HotKeyOk = false; } }
             catch { }
             try { if (tray != null) { tray.Visible = false; tray.Dispose(); tray = null; } }
@@ -408,9 +570,9 @@ namespace QuietScreen
             // 最小化时窗口尺寸会塌成 0，此时重排会算出负宽度，直接跳过；还原时还会再触发一次
             if (WindowState == FormWindowState.Minimized) return;
             if (ClientSize.Width < 120 || ClientSize.Height < 120) return;
-            // 展开动画期间不走这里：系统这条路径拿到的 ClientSize 可能还是上一帧的值，
-            // 会把 UiTick 刚排好的布局盖回去，表现就是内容比窗口大一圈。
-            if (expandAnim) return;
+            if (expandAnim || framed) return;
+            if (ShotPath != null) { LayoutAll(); Redraw(); return; }
+            // 用户看到的尺寸由可见区决定，窗口本身是固定画布，按可见区重排
             LayoutAll();
             // 拖边框的过程中不重建背景位图（一次要画渐变 + 两枚光晕，会掉帧），
             // 先拿旧背景拉伸顶上，停手 160ms 后再按新尺寸重建一次。
@@ -425,20 +587,22 @@ namespace QuietScreen
                     resizing = false;
                     DropBackdrop();
                     if (!Expanded) SaveCompactSize();
-                    Invalidate();
+                    Redraw();
                 };
             }
             resizeTimer.Stop();
             resizeTimer.Start();
-            Invalidate();
+            Redraw();
         }
 
         // ================= 布局 =================
         /// <summary>紧凑形态尺寸：优先用用户上次拖出来的大小，没拖过就用预设。</summary>
         Size CompactSize()
         {
-            int w = AppState.WinW >= 340 ? AppState.WinW : (int)WCompact;
-            int h = AppState.WinH >= 420 ? AppState.WinH : (int)HCompact;
+            int w = AppState.WinW, h = AppState.WinH;
+            // 上限卡在宽版以内：这两个值一旦被写成大框尺寸，紧凑态就等于整窗，界面会散掉
+            if (w < 340 || w > (int)WWide - 80) w = (int)WCompact;
+            if (h < 420 || h > (int)HWide - 40) h = (int)HCompact;
             return new Size(Dpi.I(w), Dpi.I(h));
         }
 
@@ -458,7 +622,10 @@ namespace QuietScreen
 
         public void LayoutAll()
         {
-            LayoutAll(ClientSize.Width, ClientSize.Height);
+            // 窗口是固定画布，布局要按可见区算，不是按整窗
+            int w = regW > 0 ? regW : ClientSize.Width;
+            int h = regH > 0 ? regH : ClientSize.Height;
+            LayoutAll(w, h);
         }
 
         /// <summary>
@@ -468,6 +635,7 @@ namespace QuietScreen
         void LayoutAll(int cw, int ch, bool onlyCurrent = false)
         {
             layoutW = cw; layoutH = ch;
+            if (!framed && regW <= 0) { regW = cw; regH = ch; }
             float w = cw, h = ch;
             Rail = new RectangleF(0, 0, Dpi.F(RailW) * expandT, h);
             Main = new RectangleF(Rail.Right, 0, w - Rail.Right, h);
@@ -501,17 +669,24 @@ namespace QuietScreen
 
         public void SetExpanded(bool on)
         {
+
             if (Expanded == on) return;
             Expanded = on;
-            curX = Left; curY = Top;   // 非动画状态下 WinForms 的值才可信，先校准一次
+            if (!framed) { curX = Left; curY = Top; }   // 非动画状态下 WinForms 的值才可信，先校准一次
 
             if (ShotPath != null)
             {
-                // 截图要的是稳定的一帧，不跑动画
+                // 截图要的是稳定的一帧，不跑动画：直接把窗口摆到目标尺寸
                 expandAnim = false;
                 expandT = on ? 1f : 0f;
-                ApplyExpandRect(expandT, true);
-                Invalidate();
+                Size sz = on ? WideSize() : CompactSize();
+                SetWindowPos(Handle, IntPtr.Zero, curX, curY, sz.Width, sz.Height,
+                    SWP_NOZORDER | SWP_NOACTIVATE);
+                framed = false; frameW = frameH = 0;
+                regX = 0; regY = 0; regW = sz.Width; regH = sz.Height;
+                Region ro = Region; Region = null; if (ro != null) ro.Dispose();
+                LayoutAll(sz.Width, sz.Height, false);
+                Redraw();
                 return;
             }
 
@@ -523,6 +698,13 @@ namespace QuietScreen
             // 帧间隔就等于单帧耗时本身（8ms 上下），不再被 8/16ms 的定时器量化成忽快忽慢。
             if (uiTimer != null) uiTimer.Interval = 1;
             Theme.FastPaint = true;
+            // ResizeRedraw 会在每次改尺寸时自动把整窗标脏，跟我们在 tick 里的重绘重复一遍，
+            // 一帧画两次就是这么来的。动画期间自己管重绘，结束再打开。
+            SetStyle(ControlStyles.ResizeRedraw, false);
+            // 关掉 DWM 自己的窗口过渡：默认它会给位置/尺寸变化加一段插值动画，
+            // 我们每 16ms 就改一次几何，两层动画叠在一起就拖出残影。
+            int noT = 1;
+            Native.DwmSetWindowAttribute(Handle, 3, ref noT, 4);   // DWMWA_TRANSITIONS_FORCEDISABLED
 
         }
 
@@ -537,32 +719,62 @@ namespace QuietScreen
         }
 
         /// <summary>
-        /// 按进度把窗口放到紧凑与宽版之间，中心点钉住不动。
-        /// 位置和尺寸必须一次 SetWindowPos 改完：分两次（先 ClientSize 再 Location）
-        /// DWM 在同一帧里会看到两个中间态，肉眼就是「抖」。所以这里不走 WinForms 的
-        /// ClientSize/Location 属性，自己记 curX/curY + layoutW/layoutH。
+        /// 按进度更新「可见矩形」。窗口几何整段动画不动，只改裁剪区域 + 重排布局。
         /// </summary>
         void ApplyExpandRect(float t, bool full)
         {
             Size cs = CompactSize(), ws = WideSize();
             int w = (int)Math.Round(cs.Width + (ws.Width - cs.Width) * t);
             int h = (int)Math.Round(cs.Height + (ws.Height - cs.Height) * t);
-            int cx = curX + layoutW / 2, cy = curY + layoutH / 2;
+            if (w < Dpi.I(200)) w = Dpi.I(200);
+            if (h < Dpi.I(200)) h = Dpi.I(200);
 
-            Rectangle wa = Screen.FromControl(this).WorkingArea;
-            int m = Dpi.I(8);
-            int l = cx - w / 2, tp = cy - h / 2;
-            if (l < wa.Left + m) l = wa.Left + m;
-            if (tp < wa.Top + m) tp = wa.Top + m;
-            if (l + w > wa.Right - m) l = wa.Right - m - w;
-            if (tp + h > wa.Bottom - m) tp = wa.Bottom - m - h;
-
-            SetWindowPos(Handle, IntPtr.Zero, l, tp, w, h,
-                SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_NOREDRAW);
-            curX = l; curY = tp;
+            // 窗口本身一个字都不动，只改窗口内的可见区。改窗口几何会让合成器抓到中间态，那就是闪。
+            framed = true;
+            frameW = ClientSize.Width; frameH = ClientSize.Height;
+            regW = w; regH = h;
+            regX = (frameW - w) / 2;
+            regY = (frameH - h) / 2;
+            ApplyRegion(Dpi.F(22f - 4f * t));
 
             // 动画帧只排当前页：五页一起排每帧多花几毫秒，掉帧就是这么来的
             LayoutAll(w, h, !full);
+        }
+
+        /// <summary>设置可见区域。铺满整窗时清掉裁剪，交回 DWM 圆角。</summary>
+        void ApplyRegion(float rad)
+        {
+            // 不再用系统裁剪区：窗口形状改由提交的像素透明度决定，
+            // 系统永远不会给窗口描边，也不会在可见区扩容时补出白边。
+            if (Region != null) { Region o = Region; Region = null; o.Dispose(); }
+        }
+
+        /// <summary>动画收尾：窗口尺寸全程不变，只把可见区收到目标状态。</summary>
+        void FinishFrame()
+        {
+            if (!framed) return;
+            framed = false;
+            if (Expanded)
+            {
+                regX = 0; regY = 0; regW = ClientSize.Width; regH = ClientSize.Height;
+                Region o = Region; Region = null; if (o != null) o.Dispose();
+                layoutW = regW; layoutH = regH;
+                try
+                {
+                    int pref = Native.DWMWCP_ROUND;
+                    Native.DwmSetWindowAttribute(Handle, Native.DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, 4);
+                }
+                catch { }
+            }
+            else
+            {
+                Size cs = CompactSize();
+                regW = cs.Width; regH = cs.Height;
+                regX = (ClientSize.Width - cs.Width) / 2;
+                regY = (ClientSize.Height - cs.Height) / 2;
+                ApplyRegion(Dpi.F(22f));
+                LayoutAll(regW, regH, false);
+            }
         }
 
         public void Go(int i)
@@ -571,7 +783,7 @@ namespace QuietScreen
             if (!Expanded && i != 0) return;
             Cur = i;
             Pages[Cur].OnShow();
-            Invalidate();
+            Redraw();
         }
 
         /// <summary>跳到进程页并按指定维度排：0 全部 / 1 CPU / 2 内存 / 3 磁盘。</summary>
@@ -629,21 +841,26 @@ namespace QuietScreen
                 if (!Expanded && Cur != 0 && expandT < 0.55f) Go(0);
                 if (!expandAnim)
                 {
-                    // 动画结束后把背景缓存清掉：之后的尺寸只可能稳定在两态之一，重建一次就够
+                    // 动画结束后把窗口收回真实尺寸、清掉裁剪
+                    FinishFrame();
                     resizing = false;
                     DropBackdrop();
-                    if (!Expanded) SaveCompactSize();
                     if (resizeTimer != null) resizeTimer.Stop();
                     if (uiTimer != null) uiTimer.Interval = 8;
                     Theme.FastPaint = false;
+                    SetStyle(ControlStyles.ResizeRedraw, true);
 
-                    Invalidate();
+                    // 解锁后立刻补一帧，别把冻结时的旧画面留在屏幕上
+                    Redraw();
+                    Update();
                 }
                 else
                 {
                     // 同步画完这一帧，再交给 DwmFlush 对齐屏幕刷新：两者配合才能既不错帧也不抖。
-                    Invalidate();
-                    Update();
+                    DateTime f0 = DateTime.Now;
+                    Redraw();
+                    double dt = (DateTime.Now - f0).TotalMilliseconds;
+                    dbgFrames++; dbgSum += dt; if (dt > dbgMax) dbgMax = dt;
                     paintedNow = true;
                 }
                 anim = true;
@@ -655,11 +872,12 @@ namespace QuietScreen
             if (SpinMode) SelfTestSpin();
 
             // 静止页面不再逐帧空转：只有动画中、或当前页确实在动时才重画。
-            if (!paintedNow && (anim || Pages[Cur].Busy)) Invalidate();
+            if (!paintedNow && (anim || Pages[Cur].Busy)) Redraw();
 
             // 对齐屏幕刷新：不这么做的话帧间隔跟 60Hz 对不上，合成器会周期性地丢一帧或重复一帧，
             // 看上去就是「抖」。DwmFlush 会阻塞到下一次合成，帧率自动锁到刷新率。
             if (expandAnim) { try { Native.DwmFlush(); } catch { } }
+
         }
 
         void SlowTick(object s, EventArgs e)
@@ -669,10 +887,15 @@ namespace QuietScreen
             if (expandAnim) return;
             try
             {
-                Probe.TickNet();
+                // 网卡/磁盘速率采样每次要 20~30ms，只有"传完自动关机"和监控页真正需要；
+                // 停在别的页面时直接跳过，空闲占用从 5% 掉到 0.x%。
+                if (AppState.AutoOffOnTransfer || Cur == 1)
+                {
+                    Probe.TickNet();
+                    Probe.TickDisk();
+                }
                 Probe.TickCpu();
                 Probe.TickMem();
-                Probe.TickDisk();
                 if (Cur == 1 || Cur == 2) Probe.TickProcs();
                 if ((DateTime.Now - lastSlow).TotalSeconds > 3)
                 {
@@ -742,7 +965,7 @@ namespace QuietScreen
 
         void BlankerEnded(object s, EventArgs e)
         {
-            Invalidate();
+            Redraw();
         }
 
         // ================= 绘制 =================
@@ -755,7 +978,12 @@ namespace QuietScreen
 
             if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == HK_ID)   // Ctrl + Shift + ~ 呼出
             {
-                ShowUp();
+                // 钩子和热键可能同时到，250ms 内只认一次
+                if ((DateTime.Now - lastHk).TotalMilliseconds > 250)
+                {
+                    lastHk = DateTime.Now;
+                    ShowUp();
+                }
                 return;
             }
 
@@ -764,12 +992,22 @@ namespace QuietScreen
             if (m.Msg == 0x0084)   // WM_NCHITTEST
             {
                 base.WndProc(ref m);
-                if (m.Result.ToInt32() == 1)   // HTCLIENT：只在客户区内部判断，非客户区不动
+                // 整块画布都是窗口区，可见方块之外一律把点击让给桌面
+                int lp0 = unchecked((int)(long)m.LParam);
+                Point hp = PointToClient(new Point(
+                    unchecked((short)(lp0 & 0xFFFF)), unchecked((short)((lp0 >> 16) & 0xFFFF))));
+                if (hp.X < regX || hp.Y < regY || hp.X >= regX + regW || hp.Y >= regY + regH)
+                    m.Result = (IntPtr)(-1);   // HTTRANSPARENT
+                return;   // 窗口是固定尺寸的画布，边缘不参与缩放
+                if (m.Result.ToInt32() == 1)
                 {
                     int lp = unchecked((int)(long)m.LParam);
                     Point cp = PointToClient(new Point(
                         unchecked((short)(lp & 0xFFFF)), unchecked((short)((lp >> 16) & 0xFFFF))));
-                    int w = ClientSize.Width, h = ClientSize.Height;
+                    // 动画期间可见区只是大框中间的一块，边界和原点都要按它算
+                    cp = new Point(cp.X - regX, cp.Y - regY);
+                    int w = regW > 0 ? regW : ClientSize.Width;
+                    int h = regH > 0 ? regH : ClientSize.Height;
                     int edge = Math.Max(3, Dpi.I(5));
                     int corner = Math.Max(6, Dpi.I(9));
                     bool l = cp.X < corner, r = cp.X >= w - corner;
@@ -948,8 +1186,98 @@ namespace QuietScreen
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            Graphics g = e.Graphics;
+            Render();
+        }
+
+
+        // 分层窗口表面：GDI+ 画到带 alpha 的 Bitmap（alpha 才准），再逐行拷进 DIB 交给系统
+        Bitmap surface;
+        IntPtr surfDc, surfBmp, surfOld, surfBits;
+        int surfW, surfH;
+
+        void EnsureSurface()
+        {
+            int w = Math.Max(1, ClientSize.Width), h = Math.Max(1, ClientSize.Height);
+            if (surface != null && surfW == w && surfH == h) return;
+            ReleaseSurface();
+            surfW = w; surfH = h;
+            IntPtr screenDc = Native.GetDC(IntPtr.Zero);
+            surfDc = Native.CreateCompatibleDC(screenDc);
+            Native.BITMAPINFO bi = new Native.BITMAPINFO();
+            bi.bmiHeader.biSize = 40;
+            bi.bmiHeader.biWidth = w;
+            bi.bmiHeader.biHeight = -h;      // 自上而下，和 Bitmap 的行序一致
+            bi.bmiHeader.biPlanes = 1;
+            bi.bmiHeader.biBitCount = 32;
+            bi.bmiHeader.biCompression = 0;
+            surfBmp = Native.CreateDIBSection(surfDc, ref bi, 0, out surfBits, IntPtr.Zero, 0);
+            surfOld = Native.SelectObject(surfDc, surfBmp);
+            // 位图直接铺在这块内存上，画完即是要提交的像素，中途不拷贝
+            surface = new Bitmap(w, h, w * 4, System.Drawing.Imaging.PixelFormat.Format32bppPArgb, surfBits);
+            Native.ReleaseDC(IntPtr.Zero, screenDc);
+        }
+
+        static bool bootLogged;
+
+        void ReleaseSurface()
+        {
+            if (surfDc != IntPtr.Zero)
+            {
+                if (surfOld != IntPtr.Zero) Native.SelectObject(surfDc, surfOld);
+                Native.DeleteDC(surfDc);
+                surfDc = IntPtr.Zero;
+            }
+            if (surfBmp != IntPtr.Zero) { Native.DeleteObject(surfBmp); surfBmp = IntPtr.Zero; }
+            if (surface != null) { surface.Dispose(); surface = null; }
+        }
+
+        /// <summary>把整张带透明底的画面提交给系统。窗口的可见形状完全由这里的像素决定。</summary>
+        void Present()
+        {
+            if (surface == null || surfBits == IntPtr.Zero) return;
+            IntPtr screenDc = Native.GetDC(IntPtr.Zero);
+            Native.ULSIZE size = new Native.ULSIZE(surfW, surfH);
+            Native.ULPOINT src = new Native.ULPOINT(0, 0);
+            // 位置交给窗口自己，这里只换内容：避免坐标换算把画面搬歪
+            Native.BLENDFUNCTION bf = new Native.BLENDFUNCTION();
+            bf.BlendOp = 0; bf.BlendFlags = 0; bf.SourceConstantAlpha = 255; bf.AlphaFormat = 1;
+            Native.UpdateLayeredWindow(Handle, screenDc, IntPtr.Zero, ref size, surfDc, ref src, 0, ref bf, Native.ULW_ALPHA);
+            Native.ReleaseDC(IntPtr.Zero, screenDc);
+            if (!bootLogged)
+            {
+                bootLogged = true;
+                Log.I("boot " + (int)(DateTime.Now - AppState.BootAt).TotalMilliseconds + "ms");
+            }
+        }
+
+        /// <summary>分层窗口收不到 WM_PAINT，所有“该刷新了”的地方统一走这里，同步重画并提交。</summary>
+        public void Redraw()
+        {
+            Render();
+        }
+
+        void Render(bool doPresent = true)
+        {
+            EnsureSurface();
+            if (surface == null) return;
+            using (Graphics g = Graphics.FromImage(surface))
+            {
+                g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+                g.Clear(Color.Transparent);
+                g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceOver;
+                PaintContent(g);
+            }
+            if (doPresent) Present();
+        }
+
+        void PaintContent(Graphics g)
+        {
             Theme.Smooth(g);
+            // 可见区裁圆，圈外一律透明：没有窗口边框、没有 Region、系统不会补任何像素
+            using (GraphicsPath cp = Theme.Round(new RectangleF(regX, regY, layoutW, layoutH), Dpi.F(22f - 4f * expandT)))
+                g.SetClip(cp);
+            // 动画期间可见区在窗口里偏了一截，整幅画面跟着平移过去
+            if (regX != 0 || regY != 0) g.TranslateTransform(regX, regY);
             TextSelect.FrameBegin();   // 本帧的可选文本从零开始登记
 
             RectangleF full = new RectangleF(0, 0, layoutW, layoutH);
@@ -1096,32 +1424,38 @@ namespace QuietScreen
         /// </summary>
         PointF ContentPoint(Point p) { return new PointF(p.X, p.Y); }
 
+        /// <summary>客户区坐标 → 布局坐标。动画期间可见区在窗口里偏了一截，先减掉。</summary>
+        Point Lp(Point p)
+        {
+            return (regX == 0 && regY == 0) ? p : new Point(p.X - regX, p.Y - regY);
+        }
+
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            PointF p = ContentPoint(e.Location);
-            lastPt = e.Location;
+            PointF p = ContentPoint(Lp(e.Location));
+            lastPt = Lp(e.Location);
 
             if (e.Button != MouseButtons.Left) return;
 
-            if (rSide.Contains(e.Location)) { SetExpanded(!Expanded); return; }
-            if (rTheme.Contains(e.Location)) { ToggleNight(); return; }
-            if (rMin.Contains(e.Location)) { MinimizeToTaskbar(); return; }
-            if (rClose.Contains(e.Location)) { Close(); return; }
+            if (rSide.Contains(Lp(e.Location))) { SetExpanded(!Expanded); return; }
+            if (rTheme.Contains(Lp(e.Location))) { ToggleNight(); return; }
+            if (rMin.Contains(Lp(e.Location))) { MinimizeToTaskbar(); return; }
+            if (rClose.Contains(Lp(e.Location))) { Close(); return; }
 
             if (Expanded)
             {
                 for (int i = 0; i < 5; i++)
-                    if (rNav[i].Contains(e.Location)) { pressedNav = true; Go(i); return; }
+                    if (rNav[i].Contains(Lp(e.Location))) { pressedNav = true; Go(i); return; }
             }
 
-            if (View.Contains(e.Location))
+            if (View.Contains(Lp(e.Location)))
             {
                 Pages[Cur].OnDown(p);
                 return;
             }
 
-            if (Head.Contains(e.Location))
+            if (Head.Contains(Lp(e.Location)))
             {
                 dragging = true;
                 dragScreen = Cursor.Position;
@@ -1142,19 +1476,19 @@ namespace QuietScreen
                 SetWindowPos(Handle, IntPtr.Zero,
                     winStart.X + (now.X - dragScreen.X),
                     winStart.Y + (now.Y - dragScreen.Y),
-                    0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+                    0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
                 return;
             }
-            Hover(e.Location);
+            Hover(Lp(e.Location));
 
             // Capture 打开时（比如正在拖亮度滑块）即使鼠标越出可视区也要继续转发，
             // 否则拖到边上滑块就卡住不动了。
-            bool inView = View.Contains(e.Location);
+            bool inView = View.Contains(Lp(e.Location));
             if (inView || Capture)
-                Pages[Cur].OnMove(ContentPoint(e.Location));
-            Cursor = (inView && Pages[Cur].HandAt(ContentPoint(e.Location)))
+                Pages[Cur].OnMove(ContentPoint(Lp(e.Location)));
+            Cursor = (inView && Pages[Cur].HandAt(ContentPoint(Lp(e.Location))))
                 ? Cursors.Hand : Cursors.Default;
-            Invalidate();
+            Redraw();
         }
 
         protected override void OnMouseUp(MouseEventArgs e)
@@ -1163,22 +1497,22 @@ namespace QuietScreen
 
             if (e.Button == MouseButtons.Right)
             {
-                if (View.Contains(e.Location)) ShowMenu(ContentPoint(e.Location));
+                if (View.Contains(Lp(e.Location))) ShowMenu(ContentPoint(Lp(e.Location)));
                 return;
             }
 
             bool wasDrag = dragging;
             dragging = false;
             pressedNav = false;
-            if (View.Contains(e.Location) || Capture) Pages[Cur].OnUp(ContentPoint(e.Location));
+            if (View.Contains(Lp(e.Location)) || Capture) Pages[Cur].OnUp(ContentPoint(Lp(e.Location)));
             if (wasDrag)
             {
                 // 拖动结束补一次完整重绘，并恢复定时刷新
-                Invalidate();
+                Redraw();
                 Update();
                 uiTimer.Start();
             }
-            else Invalidate();
+            else Redraw();
         }
 
         protected override void OnMouseLeave(EventArgs e)
@@ -1189,7 +1523,7 @@ namespace QuietScreen
             Cursor = Cursors.Default;
             // 把「鼠标已离开」告诉当前页，免得卡片悬停高亮一直亮着
             Pages[Cur].OnMove(new PointF(-9999f, -9999f));
-            Invalidate();
+            Redraw();
         }
 
         /// <summary>
@@ -1198,7 +1532,7 @@ namespace QuietScreen
         public void SelfTestSel(string png)
         {
             Pages[Cur].Scroll = 0;
-            Invalidate();
+            Redraw();
             Update();
             int i = TextSelect.Find("10.105");
             Log.I("selftest spans=" + TextSelect.Count + " find=" + i);
@@ -1215,7 +1549,7 @@ namespace QuietScreen
                 try { got = Clipboard.GetText(); } catch { }
                 Log.I("selftest toast=[" + toastText + "] clip=[" + got + "]");
             }
-            Invalidate();
+            Redraw();
             Update();
             if (!string.IsNullOrEmpty(png))
             {
@@ -1290,11 +1624,11 @@ namespace QuietScreen
                         toastTimer.Stop();
                         toastText = null;
                     }
-                    Invalidate();
+                    Redraw();
                 };
             }
             toastTimer.Start();
-            Invalidate();
+            Redraw();
         }
 
         /// <summary>复制成功的小胶囊：贴在内容区顶部居中，淡入淡出，带一个对勾。</summary>
@@ -1376,8 +1710,8 @@ namespace QuietScreen
         protected override void OnMouseWheel(MouseEventArgs e)
         {
             base.OnMouseWheel(e);
-            if (View.Contains(e.Location)) Pages[Cur].OnWheel(e.Delta, ContentPoint(e.Location));
-            Invalidate();
+            if (View.Contains(Lp(e.Location))) Pages[Cur].OnWheel(e.Delta, ContentPoint(Lp(e.Location)));
+            Redraw();
         }
 
         protected override void OnKeyDown(KeyEventArgs e)
@@ -1391,9 +1725,9 @@ namespace QuietScreen
         {
             base.OnMouseDoubleClick(e);
             if (e.Button != MouseButtons.Left) return;
-            if (!View.Contains(e.Location)) return;
+            if (!View.Contains(Lp(e.Location))) return;
             int si;
-            if (TextSelect.Hit(ContentPoint(e.Location), out si))
+            if (TextSelect.Hit(ContentPoint(Lp(e.Location)), out si))
                 CopyText(TextSelect.GetSpan(si));
         }
 

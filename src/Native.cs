@@ -140,5 +140,74 @@ namespace QuietScreen
         /// <summary>把自己 GetHicon 出来的图标句柄还回去，不然每设一次图标漏一个。</summary>
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool DestroyIcon(IntPtr hIcon);
-    }
+
+        /// <summary>冻结窗口更新：改几何与改裁剪区之间系统若合成一次，会闪出一帧空画面。锁住，解锁时只呈现最终状态。</summary>
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool LockWindowUpdate(IntPtr hWnd);
+        // ---- 分层窗口（自己提交整张带透明度的位图）----
+        public const int WS_EX_LAYERED = 0x00080000;
+        public const int ULW_ALPHA = 0x00000002;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct ULPOINT { public int X, Y; public ULPOINT(int x, int y) { X = x; Y = y; } }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct ULSIZE { public int CX, CY; public ULSIZE(int c, int y) { CX = c; CY = y; } }
+
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        public struct BLENDFUNCTION
+        {
+            public byte BlendOp, BlendFlags, SourceConstantAlpha, AlphaFormat;
+        }
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern IntPtr GetDC(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+
+        [DllImport("gdi32.dll")]
+        public static extern IntPtr CreateCompatibleDC(IntPtr hDC);
+
+        [DllImport("gdi32.dll")]
+        public static extern bool DeleteDC(IntPtr hDC);
+
+        [DllImport("gdi32.dll")]
+        public static extern IntPtr SelectObject(IntPtr hDC, IntPtr hObj);
+
+        [DllImport("gdi32.dll")]
+        public static extern bool DeleteObject(IntPtr hObj);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool UpdateLayeredWindow(IntPtr hWnd, IntPtr hdcDst,
+            IntPtr pptDst, ref ULSIZE psize, IntPtr hdcSrc, ref ULPOINT pptSrc,
+            int crKey, ref BLENDFUNCTION pblend, int dwFlags);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct BITMAPINFOHEADER
+        {
+            public int biSize, biWidth, biHeight;
+            public short biPlanes, biBitCount;
+            public int biCompression, biSizeImage, biXPelsPerMeter, biYPelsPerMeter, biClrUsed, biClrImportant;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct BITMAPINFO
+        {
+            public BITMAPINFOHEADER bmiHeader;
+            public int bmiColors;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct WRECT { public int Left, Top, Right, Bottom; }
+
+        [DllImport("user32.dll")]
+        public static extern bool GetWindowRect(IntPtr hWnd, out WRECT r);
+
+        [DllImport("kernel32.dll", EntryPoint = "RtlMoveMemory")]
+        public static extern void CopyMemory(IntPtr dst, IntPtr src, IntPtr len);
+
+        [DllImport("gdi32.dll")]
+        public static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFO pbmi, uint usage,
+            out IntPtr ppvBits, IntPtr hSection, uint offset);    }
 }

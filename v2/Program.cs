@@ -23,8 +23,19 @@ namespace QuietScreen
         static extern bool SetForegroundWindow(IntPtr hWnd);
 
         [STAThread]
+        public static void Bm(string tag)
+        {
+            try
+            {
+                System.IO.File.AppendAllText(System.IO.Path.GetTempPath() + "qs_boot.txt",
+                    tag + " " + (int)(DateTime.Now - AppState.BootAt).TotalMilliseconds + "\r\n");
+            }
+            catch { }
+        }
+
         static void Main(string[] args)
         {
+            AppState.BootAt = DateTime.Now;
             DryRun = Has(args, "--dry-run");
             PerfLog = Has(args, "--perf");
 
@@ -32,11 +43,14 @@ namespace QuietScreen
             try { Directory.CreateDirectory(DataDir); }
             catch { DataDir = Path.GetTempPath(); }
 
+            // 热键守护模式：只占着 Ctrl+Shift+`，等主界面被叫起来，不加载任何界面
+            if (Has(args, "--guard")) { Guard.Run(); return; }
+
             Dpi.Init();
             Theme.Init();
             Skin.Init();
 
-            Application.EnableVisualStyles();
+            // 界面全部自绘，不走系统主题：省掉 comctl32 的主题初始化
             Application.SetCompatibleTextRenderingDefault(false);
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
             Application.ThreadException += delegate(object s, ThreadExceptionEventArgs e)
@@ -279,7 +293,12 @@ namespace QuietScreen
             }
 
             try { Native.TimeBeginPeriod(1); } catch { }
-            Application.Run(new ShellForm());
+            AppState.Load();   // 先读配置，才知道用户要不要"关掉后仍可呼出"
+            if (AppState.Guard) Guard.Ensure();   // 保证"没开也能按热键叫起来"
+            else Guard.Shutdown();
+            ShellForm main = new ShellForm();
+            if (IntArg(args, "--selftest=") > 0) main.SelfTest = true;
+            Application.Run(main);
             try { Native.TimeEndPeriod(1); } catch { }
             Power.KeepAwake(false);
         }

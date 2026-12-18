@@ -455,7 +455,7 @@ namespace QuietScreen
                     lastSec = rem;
                     if (cd != null) cd.SetState(rem, AppState.Mode);
                     // 表盘在走秒，这里主动要一帧（Busy 为 false，不然画面会停在开始那一刻）
-                    Host.Invalidate();
+                    Host.Redraw();
                 }
                 if (rem <= 0) FinishCountdown();
             }
@@ -611,7 +611,7 @@ namespace QuietScreen
             cd.Location = new Point(wa.Right - cd.Width - 24, wa.Bottom - cd.Height - 24);
             cd.ShowNoActivate();
 
-            Host.Invalidate();
+            Host.Redraw();
         }
 
         public void CancelCountdown(bool userAction)
@@ -625,7 +625,7 @@ namespace QuietScreen
                 error = "已取消";
                 errorStamp = DateTime.Now;
             }
-            Host.Invalidate();
+            Host.Redraw();
         }
 
         void FinishCountdown()
@@ -663,7 +663,7 @@ namespace QuietScreen
                     Blanker.Start(false, true);
                 }
             }
-            Host.Invalidate();
+            Host.Redraw();
         }
 
         void DoShutdown()

@@ -16,7 +16,7 @@ namespace QuietScreen
         static readonly string[] SkinKeys = new string[] { "purple", "orange", "green", "blue", "pink" };
         static readonly string[] SkinNames = new string[] { "雾紫", "暮橙", "松绿", "海蓝", "樱粉" };
 
-        RectangleF rSkinCard, rSw1, rSw2, rSw3, rSw4, rVer, rRowCustom, rRowBg;
+        RectangleF rSkinCard, rSw1, rSw2, rSw3, rSw4, rSw5, rVer, rRowCustom, rRowBg;
 
         public override void Layout() { }
 
@@ -76,13 +76,15 @@ namespace QuietScreen
             Skin.TextL(g, "行为", Skin.F(11f), Skin.Ink3, new RectangleF(v.X + Dpi.F(4), y, Dpi.F(200), Dpi.F(16)));
             y += Dpi.F(22);
 
-            RectangleF c2r = new RectangleF(v.X, y, w, Dpi.F(324));
+            RectangleF c2r = new RectangleF(v.X, y, w, Dpi.F(376));
             Skin.CardBox(g, c2r, Dpi.F(16));
             float ry2 = c2r.Y + Dpi.F(6);
             rSw1 = Row(g, c2r, ref ry2, "深夜模式", "整体转暖暗色，夜里看不刺眼", "", true);
             rSw2 = Row(g, c2r, ref ry2, "传完自动关机", "下行与磁盘写入同时静默满 5 分钟 · 关机前 60 秒可取消", "", true);
             rSw3 = Row(g, c2r, ref ry2, "开机自动启动", "随系统登录启动", "", true);
-            Row(g, c2r, ref ry2, "呼出热键", "在别的窗口里按一下就能把静屏叫出来", "Ctrl + Shift + ~", true);
+            rSw5 = Row(g, c2r, ref ry2, "关掉后仍可呼出",
+                "留在后台占着热键，程序退出后按一下也能拉起来 · 不需要管理员权限", "", true);
+            Row(g, c2r, ref ry2, "呼出热键", "Esc 下面那个 ` 键", "Ctrl + Shift + ~", true);
             Row(g, c2r, ref ry2, "退出防窥热键", "和别人撞车时自动换下一个组合", "Ctrl + Alt + F10", true);
             rSw4 = Row(g, c2r, ref ry2, "刷新间隔", "0.5 秒更灵敏，2 秒更省电",
                 AppState.RefreshMs == 500 ? "0.5 秒" : (AppState.RefreshMs == 2000 ? "2.0 秒" : "1.0 秒"), true);
@@ -129,12 +131,14 @@ namespace QuietScreen
 
             RectangleF swr = new RectangleF(row.Right - Dpi.F(38), row.Y + h / 2f - Dpi.F(11), Dpi.F(38), Dpi.F(22));
             bool isSwitch = isToggle && (title == "深夜模式" || title == "传完自动关机"
-                                       || title == "开机自动启动" || title == "刷新间隔");
+                                       || title == "开机自动启动" || title == "刷新间隔"
+                                       || title == "关掉后仍可呼出");
             if (isSwitch)
             {
                 if (title == "深夜模式") Skin.Toggle(g, swr, AppState.Night);
                 else if (title == "传完自动关机") Skin.Toggle(g, swr, AppState.AutoOffOnTransfer);
                 else if (title == "开机自动启动") Skin.Toggle(g, swr, AppState.AutoStart);
+                else if (title == "关掉后仍可呼出") Skin.Toggle(g, swr, AppState.Guard);
                 else
                 {
                     // 刷新间隔：三挡，用胶囊显示当前值
@@ -178,7 +182,7 @@ namespace QuietScreen
                         AppState.Skin = SkinKeys[i];
                         Skin.SetSkin(SkinKeys[i]);
                         AppState.Save();
-                        Host.Invalidate();
+                        Host.Redraw();
                         return;
                     }
                 }
@@ -199,7 +203,7 @@ namespace QuietScreen
                     AppState.CustomB = ShellForm.ToHex(b);
                     AppState.Skin = "custom";
                     AppState.Save();
-                    Host.Invalidate();
+                    Host.Redraw();
                 }
                 return;
             }
@@ -222,7 +226,7 @@ namespace QuietScreen
                 }
                 AppState.Save();
                 Host.LoadBg();
-                Host.Invalidate();
+                Host.Redraw();
                 return;
             }
 
@@ -243,6 +247,14 @@ namespace QuietScreen
                 AppState.AutoStart = !AppState.AutoStart;
                 SetAutoStart(AppState.AutoStart);
                 AppState.Save();
+                return;
+            }
+            if (rSw5.Contains(p))
+            {
+                AppState.Guard = !AppState.Guard;
+                AppState.Save();
+                if (AppState.Guard) Guard.Ensure(); else Guard.Shutdown();
+                Host.Redraw();
                 return;
             }
             if (rSw4.Contains(p))

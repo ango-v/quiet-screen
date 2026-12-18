@@ -8,7 +8,8 @@ namespace QuietScreen
     static class AppState
     {
         /// <summary>界面显示的版本号。改这里的时候，v2\Version.cs 的 AssemblyVersion 必须同步。</summary>
-        public const string Version = "2.10.2";
+        public const string Version = "2.11.1";
+        public static DateTime BootAt;
 
         public static int Mode = 0;          // 0 黑屏 / 1 关机
         public static int After = 0;         // 0 锁屏 / 1 防窥
@@ -17,6 +18,7 @@ namespace QuietScreen
         public static int H, M, S;           // 定时值
         public static bool AutoOffOnTransfer = false;
         public static bool AutoStart = false;
+        public static bool Guard = true;     // 关掉主界面后仍留一个小进程守着呼出热键
         public static int RefreshMs = 1000;
         public static string BgImage = "";        // 自定义背景图路径
         public static string CustomA = "", CustomB = "";  // 自定义主题色 #RRGGBB
@@ -51,6 +53,7 @@ namespace QuietScreen
                     else if (k == "skin") Skin = v;
                     else if (k == "autooff") AutoOffOnTransfer = n != 0;
                     else if (k == "autostart") AutoStart = n != 0;
+                    else if (k == "guard") Guard = n != 0;
                     else if (k == "refresh") RefreshMs = n > 0 ? n : 1000;
                     else if (k == "bg") BgImage = v;
                     else if (k == "custom1") CustomA = v;
@@ -80,6 +83,7 @@ namespace QuietScreen
                 sb.AppendLine("skin=" + Skin);
                 sb.AppendLine("autooff=" + (AutoOffOnTransfer ? 1 : 0));
                 sb.AppendLine("autostart=" + (AutoStart ? 1 : 0));
+                sb.AppendLine("guard=" + (Guard ? 1 : 0));
                 sb.AppendLine("refresh=" + RefreshMs);
                 if (!string.IsNullOrEmpty(BgImage)) sb.AppendLine("bg=" + BgImage);
                 if (!string.IsNullOrEmpty(CustomA)) sb.AppendLine("custom1=" + CustomA);

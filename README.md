@@ -1,19 +1,19 @@
 # 静屏 QuietScreen
 
-235 KB 的 Windows 小工具，单文件，双击即用。
+244 KB 的 Windows 小工具，单文件，双击即用。
 
 - **传完自动关机**：网盘、Steam 挂着下，静默 5 分钟后自动关机，留 60 秒可取消
 - **定时**：到点黑屏、锁屏、关机、防窥
 - **监控**：网速曲线、磁盘读写、CPU、内存、公网 IP、测速
 - **进程**：按 CPU、内存、磁盘排序，双击复制，右键结束
 - **设备**：切换麦克风与扬声器、调外接屏亮度、看硬件与蓝牙，蓝牙分「已连接 / 已配对」并可手动刷新
-- **设置**：五套主题、自定义配色、背景图、深夜模式、开机自启、呼出热键、防窥热键
+- **设置**：五套主题、自定义配色、背景图、深夜模式、开机自启、关掉后仍可呼出、呼出热键、防窥热键
 
 ## 下载
 
-[**QuietScreen-2.10.2.exe**](https://github.com/ango-v/quiet-screen/releases/latest/download/QuietScreen-2.10.2.exe) · 235 KB · Windows 10 / 11
+[**QuietScreen-2.11.1.exe**](https://github.com/ango-v/quiet-screen/releases/latest/download/QuietScreen-2.11.1.exe) · 244 KB · Windows 10 / 11
 
-首次运行可能弹 SmartScreen，选"更多信息 → 仍要运行"。要结束系统进程或调硬件时，右键"以管理员身份运行"。`Ctrl + Shift + ~` 在任何窗口都能把它叫到前台，点「×」直接退出，最小化就是普通最小化。
+首次运行可能弹 SmartScreen，选"更多信息 → 仍要运行"。要结束系统进程或调硬件时，右键"以管理员身份运行"。`Ctrl + Shift + ~` 在任何窗口都能把它叫到前台，退出了也能按；点「×」主窗口退出，后台只留一个监听，不要就在设置里关掉。
 
 <p align="center"><img src="docs/screenshots/timer-wide.png" width="820"></p>
 
@@ -72,7 +72,7 @@
 
 五套主题点色块即时切换，也能自己挑主色、铺一张背景图。
 
-行为开关：深夜模式、传完自动关机、开机自动启动，加两个热键——`Ctrl + Shift + ~` 呼出窗口，`Ctrl + Alt + F10` 一键熄屏防窥。
+行为开关：深夜模式、传完自动关机、开机自动启动、关掉后仍可呼出，加两个热键——`Ctrl + Shift + ~` 呼出窗口（不需要管理员权限），`Ctrl + Alt + F10` 一键熄屏防窥。
 
 <p align="center"><img src="docs/screenshots/settings.png" width="820"></p>
 
@@ -92,4 +92,4 @@
 
 ---
 
-单文件、无安装、无后台服务。有 bug 或者想要的功能，开 issue。
+单文件、无安装。开着「关掉后仍可呼出」时后台留一个几 MB 的监听，关掉开关就彻底退出。有 bug 或者想要的功能，开 issue。
