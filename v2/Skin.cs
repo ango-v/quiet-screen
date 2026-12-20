@@ -317,7 +317,8 @@ namespace QuietScreen
             }
             else
             {
-                Theme.Fill(g, r, rad, Night > .5f ? C(80, 74, 104) : C(226, 227, 234));
+                // 关闭态跟主题的 Track 走：以前深夜下写死一个紫灰，橙/绿主题里都是错的色
+                Theme.Fill(g, r, rad, Night > .5f ? Track : C(226, 227, 234));
             }
             float d = r.Height - Dpi.F(4);
             float x = on ? r.Right - d - Dpi.F(2) : r.X + Dpi.F(2);
