@@ -1,6 +1,6 @@
 # 静屏 QuietScreen
 
-252 KB 的 Windows 小工具，单文件，双击即用。
+253 KB 的 Windows 小工具，单文件，双击即用。
 
 - **传完自动关机**：网盘、Steam 挂着下，下载停了 5 分钟自动关机，留 60 秒可取消
 - **定时**：到点黑屏、锁屏、关机、防窥
@@ -11,7 +11,7 @@
 
 ## 下载
 
-[**QuietScreen-2.13.1.exe**](https://github.com/ango-v/quiet-screen/releases/latest/download/QuietScreen-2.13.1.exe) · 252 KB · Windows 10 / 11
+[**QuietScreen-2.13.2.exe**](https://github.com/ango-v/quiet-screen/releases/latest/download/QuietScreen-2.13.2.exe) · 253 KB · Windows 10 / 11
 
 首次运行可能弹 SmartScreen，选"更多信息 → 仍要运行"。要结束系统进程或调硬件时，右键"以管理员身份运行"。`Ctrl + Shift + ~` 在任何窗口都能把它叫到前台，退出了也能按；点「×」主窗口退出，后台只留一个监听，不要就在设置里关掉。
 

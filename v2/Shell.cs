@@ -477,7 +477,7 @@ namespace QuietScreen
                                 sg.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
                                 sg.Clear(Color.Transparent);
                                 sg.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceOver;
-                                PaintContent(sg);
+                                PaintContent(sg, bmp);
                             }
                             bmp.Save(ShotPath, System.Drawing.Imaging.ImageFormat.Png);
                         }
@@ -1279,17 +1279,18 @@ namespace QuietScreen
                 g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
                 g.Clear(Color.Transparent);
                 g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceOver;
-                PaintContent(g);
+                PaintContent(g, surface);
             }
             if (doPresent) Present();
         }
 
-        void PaintContent(Graphics g)
+        void PaintContent(Graphics g, Bitmap target)
         {
             Theme.Smooth(g);
-            // 可见区裁圆，圈外一律透明：没有窗口边框、没有 Region、系统不会补任何像素
-            using (GraphicsPath cp = Theme.Round(new RectangleF(regX, regY, layoutW, layoutH), Dpi.F(22f - 4f * expandT)))
-                g.SetClip(cp);
+            // 圆角不再用 SetClip 硬裁：GDI+ 的 SetClip 不做抗锯齿，圆角边缘会留一圈毛刺灰边。
+            // 现在整幅先画完，最后用「抗锯齿路径 + SourceCopy 填透明」把圆角外压成透明，
+            // 边缘像素按覆盖率衰减 alpha，才是平滑的边。
+            float cornerRad = Dpi.F(22f - 4f * expandT);
             // 动画期间可见区在窗口里偏了一截，整幅画面跟着平移过去
             if (regX != 0 || regY != 0) g.TranslateTransform(regX, regY);
             TextSelect.FrameBegin();   // 本帧的可选文本从零开始登记
@@ -1344,7 +1345,97 @@ namespace QuietScreen
 
             DrawToast(g);
 
+            // 圆角外压成透明。GDI+ 的 SetClip 是二值的，SourceCopy 填透明也不出中间 alpha，
+            // 所以这里直接改像素：四角按 4×4 超采样算覆盖率，边缘才是平滑的。
+            if (target != null) ApplyRoundMask(target, regX, regY, layoutW, layoutH, cornerRad);
+
             if (sw != null) { sw.Stop(); PerfFrame(sw.Elapsed.TotalMilliseconds); }
+        }
+
+        /// <summary>
+        /// 把可见圆角之外压成透明，边缘按覆盖率衰减 alpha。
+        /// 直接改 DIB 像素：GDI+ 的 SetClip 只能二值裁切，圆角会留一圈毛刺。
+        /// </summary>
+        unsafe void ApplyRoundMask(Bitmap bmp, float rx, float ry, float rw, float rh, float rad)
+        {
+            if (bmp == null) return;
+            int W = bmp.Width, H = bmp.Height;
+            if (W <= 0 || H <= 0) return;
+
+            System.Drawing.Imaging.BitmapData bd = bmp.LockBits(new Rectangle(0, 0, W, H),
+                System.Drawing.Imaging.ImageLockMode.ReadWrite,
+                System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            try
+            {
+                byte* basePtr = (byte*)bd.Scan0;
+                int stride = bd.Stride;
+
+                // 1) 可见区外的边条（动画期间可见区在窗口里偏了一截）直接清零
+                int bx0 = (int)Math.Floor(rx), by0 = (int)Math.Floor(ry);
+                int bx1 = (int)Math.Ceiling(rx + rw), by1 = (int)Math.Ceiling(ry + rh);
+                if (bx0 > 0 || by0 > 0 || bx1 < W || by1 < H)
+                {
+                    for (int y = 0; y < H; y++)
+                    {
+                        bool rowOut = y < by0 || y >= by1;
+                        uint* row = (uint*)(basePtr + y * stride);
+                        if (rowOut) { for (int x = 0; x < W; x++) row[x] = 0; continue; }
+                        for (int x = 0; x < bx0; x++) row[x] = 0;
+                        for (int x = Math.Max(bx1, 0); x < W; x++) row[x] = 0;
+                    }
+                }
+
+                // 2) 四个角：按覆盖率衰减 alpha（PArgb 是预乘的，四个通道一起乘就对了）
+                int n = (int)Math.Ceiling(rad) + 1;
+                float cxs0 = rx + rad, cys0 = ry + rad;
+                float cxs1 = rx + rw - rad, cys1 = ry + rh - rad;
+                float r2 = rad * rad;
+                float inLoop = (rad - 1.5f) * (rad - 1.5f);
+                float outLoop = (rad + 1.5f) * (rad + 1.5f);
+                for (int cyi = 0; cyi < 2; cyi++)
+                {
+                    for (int cxi = 0; cxi < 2; cxi++)
+                    {
+                        float ccx = cxi == 0 ? cxs0 : cxs1;
+                        float ccy = cyi == 0 ? cys0 : cys1;
+                        int sx0 = cxi == 0 ? (int)Math.Floor(rx) : (int)Math.Floor(cxs1);
+                        int sy0 = cyi == 0 ? (int)Math.Floor(ry) : (int)Math.Floor(cys1);
+                        for (int y = Math.Max(0, sy0); y < Math.Min(H, sy0 + n); y++)
+                        {
+                            float fy = y + 0.5f;
+                            uint* row = (uint*)(basePtr + y * stride);
+                            for (int x = Math.Max(0, sx0); x < Math.Min(W, sx0 + n); x++)
+                            {
+                                float fx = x + 0.5f;
+                                float dx = fx - ccx, dy = fy - ccy;
+                                float d2 = dx * dx + dy * dy;
+                                // 完全在内 / 完全在外先快速判掉，只有压在弧上的像素才做超采样
+                                if (d2 <= inLoop) continue;
+                                if (d2 >= outLoop) { row[x] = 0; continue; }
+
+                                int hit = 0;
+                                for (int sy = 0; sy < 4; sy++)
+                                    for (int sxx = 0; sxx < 4; sxx++)
+                                    {
+                                        float px = x + (sxx + 0.5f) * 0.25f;
+                                        float py = y + (sy + 0.5f) * 0.25f;
+                                        float ddx = px - ccx, ddy = py - ccy;
+                                        if (ddx * ddx + ddy * ddy <= r2) hit++;
+                                    }
+                                if (hit >= 16) continue;
+                                if (hit <= 0) { row[x] = 0; continue; }
+
+                                byte* b = (byte*)(row + x);
+                                b[0] = (byte)(b[0] * hit / 16);
+                                b[1] = (byte)(b[1] * hit / 16);
+                                b[2] = (byte)(b[2] * hit / 16);
+                                b[3] = (byte)(b[3] * hit / 16);
+                            }
+                        }
+                    }
+                }
+            }
+            finally { bmp.UnlockBits(bd); }
         }
 
         void DrawRail(Graphics g)
