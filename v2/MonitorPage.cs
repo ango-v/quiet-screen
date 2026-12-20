@@ -184,15 +184,16 @@ namespace QuietScreen
 
         List<Probe.ProcRow> LiveRows()
         {
+            // 没在下行就是空：以前没有读写进程时会硬塞三个进程进来，
+            // 结果「没下载也永远显示有传输」，传完自动关机的判定也跟着废掉。
+            if (Probe.DownBps < 131072) return new List<Probe.ProcRow>();
             List<Probe.ProcRow> all;
             lock (Probe.Procs) { all = new List<Probe.ProcRow>(Probe.Procs); }
             List<Probe.ProcRow> list = new List<Probe.ProcRow>();
             for (int i = 0; i < all.Count && list.Count < 4; i++)
             {
-                if (all[i].WriteBps + all[i].ReadBps > 4096) list.Add(all[i]);
+                if (all[i].WriteBps > 262144 || all[i].ReadBps > 262144) list.Add(all[i]);
             }
-            if (list.Count == 0)
-                for (int i = 0; i < all.Count && list.Count < 3; i++) list.Add(all[i]);
             return list;
         }
 
@@ -202,7 +203,7 @@ namespace QuietScreen
             Skin.CardBox(g, r, Dpi.F(16));
             float pad = Dpi.F(16);
 
-            Skin.TextL(g, "实时传输 · 近 60 秒", Skin.F(11f), Skin.Ink3,
+            Skin.TextL(g, "下载 · 近 60 秒", Skin.F(11f), Skin.Ink3,
                 new RectangleF(r.X + pad, r.Y + Dpi.F(11), Dpi.F(200), Dpi.F(14)));
 
             // 评价胶囊
@@ -223,15 +224,11 @@ namespace QuietScreen
             Skin.TextL(g, Probe.SpeedUnit(Probe.DownBps), Skin.F(12f), Skin.Ink2,
                 new RectangleF(nr.X + nw + Dpi.F(5), nr.Y + Dpi.F(24), Dpi.F(60), Dpi.F(20)));
 
-            string l1, l2; Color c1, c2;
-            Judge(Probe.DownBps, out l1, out c1);
-            Judge(Probe.UpBps, out l2, out c2);
-            Ico.Draw(g, "down", new RectangleF(r.X + pad, r.Y + Dpi.F(94), Dpi.F(13), Dpi.F(13)), c1, Dpi.F(1.5f));
-            Skin.TextL(g, Probe.SpeedText(Probe.DownBps), Skin.F(12f), c1,
-                new RectangleF(r.X + pad + Dpi.F(18), r.Y + Dpi.F(93), Dpi.F(96), Dpi.F(16)));
-            Ico.Draw(g, "up", new RectangleF(r.X + pad + Dpi.F(104), r.Y + Dpi.F(94), Dpi.F(13), Dpi.F(13)), c2, Dpi.F(1.5f));
-            Skin.TextL(g, Probe.SpeedText(Probe.UpBps), Skin.F(12f), c2,
-                new RectangleF(r.X + pad + Dpi.F(122), r.Y + Dpi.F(93), Dpi.F(96), Dpi.F(16)));
+            // 左下只留一行峰值：当前速度已经是上面的大字，重复写一遍反而吵
+            Ico.Draw(g, "down", new RectangleF(r.X + pad, r.Y + Dpi.F(94), Dpi.F(13), Dpi.F(13)),
+                Skin.Ink3, Dpi.F(1.5f));
+            Skin.TextL(g, "峰值 " + Probe.SpeedText(PeakDown()), Skin.F(11.5f), Skin.Ink2,
+                new RectangleF(r.X + pad + Dpi.F(18), r.Y + Dpi.F(93), Dpi.F(220), Dpi.F(16)));
 
             // 曲线
             RectangleF plot = new RectangleF(r.X + r.Width * 0.45f, r.Y + Dpi.F(20),
@@ -239,6 +236,14 @@ namespace QuietScreen
 
             DrawBase(g, plot);
             LocalSpark(g, plot, Probe.DownHist, netN, Skin.P1);
+        }
+
+        static float PeakDown()
+        {
+            float max = 0f;
+            for (int i = 0; i < Probe.DownHist.Length; i++)
+                if (Probe.DownHist[i] > max) max = Probe.DownHist[i];
+            return max;
         }
 
         /// <summary>从右往左生长的面积曲线：valid 表示已有多少秒数据。</summary>
@@ -907,15 +912,20 @@ namespace QuietScreen
         {
             Skin.CardBox(g, r, Dpi.F(16));
             float pad = Dpi.F(16);
-            string head = rows.Count == 0 ? "暂无磁盘读写活动" : rows.Count + " 个进程正在读写磁盘";
+            bool downloading = Probe.DownBps >= 131072;
+            string head = rows.Count > 0
+                ? rows.Count + " 个应用正在接收数据"
+                : (downloading ? "正在下载 · 未定位到具体应用" : "当前没有下载");
             Skin.TextL(g, head, Skin.F(12.5f), Skin.Ink,
                 new RectangleF(r.X + pad, r.Y + Dpi.F(12), Dpi.F(280), Dpi.F(18)));
-            Skin.TextR(g, "读 + 写", Skin.F(10f), Skin.Ink3,
+            Skin.TextR(g, "写盘 + 读盘", Skin.F(10f), Skin.Ink3,
                 new RectangleF(r.Right - pad - Dpi.F(80), r.Y + Dpi.F(12), Dpi.F(80), Dpi.F(18)));
 
             if (rows.Count == 0)
             {
-                Skin.TextL(g, "开始下载或复制文件后会出现在这里", Skin.F(11f), Skin.Ink3,
+                Skin.TextL(g, downloading ? "下行流量在动，但没落到某个应用的磁盘活动上"
+                                          : "开始下载后，接收数据的应用会出现在这里",
+                    Skin.F(11f), Skin.Ink3,
                     new RectangleF(r.X + pad, r.Y + Dpi.F(38), r.Width - pad * 2, Dpi.F(22)));
                 return;
             }
@@ -943,7 +953,7 @@ namespace QuietScreen
             float pad = Dpi.F(16);
             Skin.TextL(g, "传完自动关机", Skin.F(12.5f), Skin.Ink,
                 new RectangleF(r.X + pad, r.Y + Dpi.F(11), Dpi.F(200), Dpi.F(18)));
-            Skin.TextL(g, "全机静默 5 分钟即关机", Skin.F(10.5f), Skin.Ink3,
+            Skin.TextL(g, "下载静默 5 分钟即关机", Skin.F(10.5f), Skin.Ink3,
                 new RectangleF(r.X + pad, r.Y + Dpi.F(31), Dpi.F(240), Dpi.F(16)));
             rToggle = new RectangleF(r.Right - pad - Dpi.F(38), r.Y + (r.Height - Dpi.F(22)) / 2f,
                                      Dpi.F(38), Dpi.F(22));

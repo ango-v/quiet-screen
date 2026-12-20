@@ -27,8 +27,8 @@ namespace QuietScreen
             float w = v.Width;
 
             // ---------- 外观 ----------
-            Skin.TextL(g, "外观", Skin.F(11f), Skin.Ink3, new RectangleF(v.X + Dpi.F(4), y, Dpi.F(200), Dpi.F(16)));
-            y += Dpi.F(22);
+            Skin.TextL(g, "外观", Skin.FB(10f), Skin.Ink3, new RectangleF(v.X + Dpi.F(4), y, Dpi.F(200), Dpi.F(16)));
+            y += Dpi.F(20);
 
             RectangleF card = new RectangleF(v.X, y, w, Dpi.F(240));
             rSkinCard = card;
@@ -36,35 +36,45 @@ namespace QuietScreen
 
             Skin.TextL(g, "主题", Skin.F(13f), Skin.Ink,
                 new RectangleF(card.X + pad, card.Y + Dpi.F(14), Dpi.F(120), Dpi.F(18)));
-            Skin.TextR(g, "点色块即时切换", Skin.F(11f), Skin.Ink3,
-                new RectangleF(card.Right - pad - Dpi.F(140), card.Y + Dpi.F(14), Dpi.F(140), Dpi.F(18)));
 
-            float sw = Dpi.F(42);
-            float gap = Dpi.F(15);
+            // 主题不再是「一块纯色」：每个选项画一张小窗口缩略图，
+            // 底色、卡片、强调色一起给出来，选之前就能看出整套长什么样。
+            float sw = Dpi.F(84);
+            float sh = Dpi.F(56);
+            float gap = Dpi.F(18);
             float startX = card.X + pad;
-            float sy = card.Y + Dpi.F(48);
+            float sy = card.Y + Dpi.F(46);
             for (int i = 0; i < 5; i++)
             {
-                RectangleF sq = new RectangleF(startX + i * (sw + gap), sy, sw, sw);
+                RectangleF sq = new RectangleF(startX + i * (sw + gap), sy, sw, sh);
                 bool on = AppState.Skin == SkinKeys[i];
-                Color c1, c2;
-                PreviewColors(SkinKeys[i], out c1, out c2);
-                using (GraphicsPath p = Theme.Round(sq, Dpi.F(13)))
-                using (LinearGradientBrush b = new LinearGradientBrush(
-                    new RectangleF(sq.X, sq.Y, sq.Width, sq.Height), c1, c2, 135f))
-                    g.FillPath(b, p);
+                Color p1, bgc, cdc;
+                Skin.Preview(SkinKeys[i], out p1, out bgc, out cdc);
+
+                Theme.Fill(g, sq, Dpi.F(11), bgc);
+                Theme.Stroke(g, sq, Dpi.F(11), Color.FromArgb(Skin.Night > .5f ? 30 : 20, Skin.Ink), 1f);
+                // 品牌小方块
+                Theme.Fill(g, new RectangleF(sq.X + Dpi.F(8), sq.Y + Dpi.F(8), Dpi.F(12), Dpi.F(12)),
+                    Dpi.F(4), p1);
+                // 模拟内容卡片
+                RectangleF mini = new RectangleF(sq.X + Dpi.F(8), sq.Y + Dpi.F(26),
+                                                 sq.Width - Dpi.F(16), Dpi.F(22));
+                Theme.Fill(g, mini, Dpi.F(5), cdc);
+                // 卡片里一条强调色
+                Theme.Fill(g, new RectangleF(mini.X + Dpi.F(5), mini.Y + Dpi.F(7),
+                    Dpi.F(22), Dpi.F(4)), Dpi.F(2), p1);
+
                 if (on)
                 {
-                    using (Pen pen = new Pen(Skin.Card, Dpi.F(2.5f)))
-                        g.DrawPath(pen, Theme.Round(new RectangleF(sq.X - Dpi.F(4), sq.Y - Dpi.F(4), sq.Width + Dpi.F(8), sq.Height + Dpi.F(8)), Dpi.F(16)));
-                    using (Pen pen = new Pen(Skin.P1, Dpi.F(1.6f)))
-                        g.DrawPath(pen, Theme.Round(new RectangleF(sq.X - Dpi.F(6), sq.Y - Dpi.F(6), sq.Width + Dpi.F(12), sq.Height + Dpi.F(12)), Dpi.F(18)));
+                    using (Pen pen = new Pen(Skin.P1, Dpi.F(2f)))
+                        g.DrawPath(pen, Theme.Round(new RectangleF(sq.X - Dpi.F(3.5f), sq.Y - Dpi.F(3.5f),
+                            sq.Width + Dpi.F(7), sq.Height + Dpi.F(7)), Dpi.F(14.5f)));
                 }
                 Skin.TextC(g, SkinNames[i], Skin.F(11f), on ? Skin.Ink : Skin.Ink2,
-                    new RectangleF(sq.X - Dpi.F(6), sq.Bottom + Dpi.F(7), sq.Width + Dpi.F(12), Dpi.F(16)));
+                    new RectangleF(sq.X - Dpi.F(8), sq.Bottom + Dpi.F(9), sq.Width + Dpi.F(16), Dpi.F(16)));
             }
 
-            float ry = sy + sw + Dpi.F(32);
+            float ry = sy + sh + Dpi.F(38);
             Row(g, card, ref ry, "自定义配色", "选一个主色，整套配色跟着变", "", false);
             Row(g, card, ref ry, "背景图片",
                 string.IsNullOrEmpty(AppState.BgImage) ? "选一张图铺在窗口里（再点一次清除）"
@@ -73,14 +83,14 @@ namespace QuietScreen
             y = card.Bottom + Dpi.F(16);
 
             // ---------- 行为 ----------
-            Skin.TextL(g, "行为", Skin.F(11f), Skin.Ink3, new RectangleF(v.X + Dpi.F(4), y, Dpi.F(200), Dpi.F(16)));
-            y += Dpi.F(22);
+            Skin.TextL(g, "行为", Skin.FB(10f), Skin.Ink3, new RectangleF(v.X + Dpi.F(4), y, Dpi.F(200), Dpi.F(16)));
+            y += Dpi.F(20);
 
-            RectangleF c2r = new RectangleF(v.X, y, w, Dpi.F(376));
+            RectangleF c2r = new RectangleF(v.X, y, w, Dpi.F(334));
             Skin.CardBox(g, c2r, Dpi.F(16));
             float ry2 = c2r.Y + Dpi.F(6);
             rSw1 = Row(g, c2r, ref ry2, "深夜模式", "整体转暖暗色，夜里看不刺眼", "", true);
-            rSw2 = Row(g, c2r, ref ry2, "传完自动关机", "下行与磁盘写入同时静默满 5 分钟 · 关机前 60 秒可取消", "", true);
+            rSw2 = Row(g, c2r, ref ry2, "传完自动关机", "下载静默满 5 分钟 · 关机前 60 秒可取消", "", true);
             rSw3 = Row(g, c2r, ref ry2, "开机自动启动", "随系统登录启动", "", true);
             rSw5 = Row(g, c2r, ref ry2, "关掉后仍可呼出",
                 "留在后台占着热键，程序退出后按一下也能拉起来 · 不需要管理员权限", "", true);
@@ -92,7 +102,7 @@ namespace QuietScreen
             y = c2r.Bottom + Dpi.F(16);
 
             // ---------- 数据 ----------
-            RectangleF c3 = new RectangleF(v.X, y, w, Dpi.F(112));
+            RectangleF c3 = new RectangleF(v.X, y, w, Dpi.F(106));
             Skin.CardBox(g, c3, Dpi.F(16));
             float ry3 = c3.Y + Dpi.F(6);
             Row(g, c3, ref ry3, "数据与日志", Program.DataDir, "打开", false);
@@ -117,17 +127,17 @@ namespace QuietScreen
         RectangleF Row(Graphics g, RectangleF card, ref float y, string title, string sub, string right, bool isToggle)
         {
             float pad = Dpi.F(16);
-            float h = Dpi.F(52);
+            float h = Dpi.F(46);
             RectangleF row = new RectangleF(card.X + pad, y, card.Width - pad * 2, h);
 
             if (title == "自定义配色") rRowCustom = row;
             if (title == "背景图片") rRowBg = row;
 
             Skin.TextL(g, title, Skin.F(13f), Skin.Ink,
-                new RectangleF(row.X, row.Y + Dpi.F(6), row.Width - Dpi.F(120), Dpi.F(18)));
+                new RectangleF(row.X, row.Y + Dpi.F(4), row.Width - Dpi.F(120), Dpi.F(18)));
             if (!string.IsNullOrEmpty(sub))
-                Skin.TextL(g, sub, Skin.F(11f), Skin.Ink3,
-                    new RectangleF(row.X, row.Y + Dpi.F(26), row.Width - Dpi.F(120), Dpi.F(16)));
+                Skin.TextL(g, sub, Skin.F(10.5f), Skin.Ink3,
+                    new RectangleF(row.X, row.Y + Dpi.F(23), row.Width - Dpi.F(120), Dpi.F(16)));
 
             RectangleF swr = new RectangleF(row.Right - Dpi.F(38), row.Y + h / 2f - Dpi.F(11), Dpi.F(38), Dpi.F(22));
             bool isSwitch = isToggle && (title == "深夜模式" || title == "传完自动关机"

@@ -438,7 +438,7 @@ namespace QuietScreen
                     ClientSize = new Size(Dpi.I(ShotSizeW), Dpi.I(ShotSizeH));
                 if (ShotMode >= 0) { AppState.Mode = ShotMode; }
                 if (ShotTheme >= 0) { Skin.SetNight(ShotTheme == 1); NightAnim = Skin.Night; }
-                if (!string.IsNullOrEmpty(ShotSkin)) Skin.SetSkin(ShotSkin);
+                if (!string.IsNullOrEmpty(ShotSkin)) { Skin.SetSkin(ShotSkin); AppState.Skin = Skin.Name; }
                 if (ShotPath.IndexOf("process") >= 0) Cur = 2;
                 else if (ShotPath.IndexOf("device") >= 0) Cur = 3;
                 else if (ShotPath.IndexOf("settings") >= 0) Cur = 4;
@@ -869,6 +869,13 @@ namespace QuietScreen
             if (appearDir > 0 && appear < 1f) { appear = Math.Min(1f, appear + 0.09f); anim = true; }
 
             Pages[Cur].OnTick();
+            // 倒计时不能跟着当前页走：切到别的页之后 TimerPage 就收不到 tick，
+            // 到点永远不执行。这里给它补一脚，代价只有「秒数变了才重画」。
+            if (Cur != 0)
+            {
+                TimerPage tp = Pages[0] as TimerPage;
+                if (tp != null && tp.Running) tp.OnTick();
+            }
             if (SpinMode) SelfTestSpin();
 
             // 静止页面不再逐帧空转：只有动画中、或当前页确实在动时才重画。
@@ -903,6 +910,9 @@ namespace QuietScreen
                     Probe.ReadNetInfo();
                 }
                 AutoShutdownTick();
+                // 双保险：拖窗口、长时间离屏时 UI 定时器可能停摆，到点必须还能执行
+                TimerPage tp0 = Pages[0] as TimerPage;
+                if (tp0 != null) tp0.CheckFinish();
             }
             catch (Exception ex) { Log.I("probe: " + ex.Message); }
         }
@@ -921,7 +931,9 @@ namespace QuietScreen
             }
             if (shutdownPending) return;
 
-            bool busy = Probe.DownBps > 1048576 || Probe.DiskWriteBps > 2097152;
+            // 只认下行。磁盘写入是全机行为（系统日志、缓存、各种同步），上行更是常年不停，
+            // 把它们算进来就等于「永远在传输」，传完自动关机永远等不到安静的那一刻。
+            bool busy = Probe.DownBps > 1048576;
             if (busy)
             {
                 transferSeen = true;
@@ -930,7 +942,7 @@ namespace QuietScreen
             }
             if (!transferSeen) return;
 
-            bool quiet = Probe.DownBps < 131072 && Probe.DiskWriteBps < 1.0 * 1048576;
+            bool quiet = Probe.DownBps < 131072;
             if (!quiet) { idleSeconds = 0; return; }
 
             idleSeconds++;
@@ -1137,10 +1149,12 @@ namespace QuietScreen
 
         void DrawGlows(Graphics g, float w, float h)
         {
+            // 以前这里压着两团很大的彩色光晕，任何主题都长得像同一张 SaaS 落地页。
+            // 现在只留一丝丝空气感，颜色交给卡片和强调色去说话。
             Theme.GlowFast(g, new RectangleF(-Dpi.F(150), -Dpi.F(170), Dpi.F(420), Dpi.F(420)),
-                       Skin.P1, Skin.Night > .5f ? 34 : 40);
+                       Skin.P1, Skin.Night > .5f ? 16 : 10);
             Theme.GlowFast(g, new RectangleF(w - Dpi.F(260), h - Dpi.F(230),
-                       Dpi.F(400), Dpi.F(400)), Skin.P2, Skin.Night > .5f ? 26 : 30);
+                       Dpi.F(400), Dpi.F(400)), Skin.P2, Skin.Night > .5f ? 12 : 7);
         }
 
         // 纯渐变底按宽版尺寸渲染一次，之后所有尺寸都从这里居中裁。
@@ -1343,9 +1357,9 @@ namespace QuietScreen
             using (Pen p = new Pen(Skin.Hair, 1f))
                 g.DrawLine(p, Rail.Right - 0.5f, 0, Rail.Right - 0.5f, Rail.Height);
 
-            // 品牌方块：固定紫（品牌识别，不跟皮肤），和 exe 图标同一套画法
+            // 品牌方块跟当前主题同色：固定紫挂在橙/绿/粉主题上太割裂
             RectangleF brand = rBrand;
-            IconFactory.DrawPlate(g, brand);
+            IconFactory.DrawPlate(g, brand, Skin.P1, Skin.P2);
             IconFactory.DrawGlyph(g, brand, Color.FromArgb(253, 252, 248), Color.FromArgb(232, 227, 250));
 
             for (int i = 0; i < 5; i++)

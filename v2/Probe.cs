@@ -558,6 +558,24 @@ namespace QuietScreen
             public double cpuSec;
             public DateTime t0;
             public string Title;
+            public string Path;      // 可执行文件路径，进程页取图标用；拿不到就是 null
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern bool QueryFullProcessImageName(IntPtr hProcess, uint flags, StringBuilder exeName, ref uint size);
+
+        /// <summary>进程的 exe 全路径。受保护进程会失败，返回 null。</summary>
+        public static string ImagePath(IntPtr h)
+        {
+            if (h == IntPtr.Zero) return null;
+            try
+            {
+                StringBuilder sb = new StringBuilder(1024);
+                uint n = 1024;
+                if (QueryFullProcessImageName(h, 0, sb, ref n) && n > 0) return sb.ToString(0, (int)n);
+            }
+            catch { }
+            return null;
         }
 
         public static readonly List<ProcRow> Procs = new List<ProcRow>();
@@ -585,6 +603,7 @@ namespace QuietScreen
                         row.w0 = (long)c.WriteTransferCount;
                         row.r0 = (long)c.ReadTransferCount;
                     }
+                    row.Path = ImagePath(p.Handle);
 
                     ProcRow old;
                     bool hasOld = prev.TryGetValue(row.Pid, out old);

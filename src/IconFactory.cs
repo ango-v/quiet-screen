@@ -27,21 +27,26 @@ namespace QuietScreen
         /// <summary>紫色圆角牌面。exe 图标和界面品牌方块共用，保证同一块牌子。</summary>
         public static void DrawPlate(Graphics g, RectangleF box)
         {
+            DrawPlate(g, box, Color.FromArgb(94, 102, 252), Color.FromArgb(160, 92, 246));
+        }
+
+        /// <summary>同一块牌子，颜色可选：界面里的品牌方块跟当前主题走，不再固定紫。</summary>
+        public static void DrawPlate(Graphics g, RectangleF box, Color a, Color b)
+        {
             float ins = box.Width * (box.Width < 20f ? 0.020f : 0.040f);
             RectangleF r = new RectangleF(box.X + ins, box.Y + ins, box.Width - ins * 2, box.Height - ins * 2);
             float rad = box.Width * 0.262f;
 
             using (GraphicsPath p = Theme.Round(r, rad))
-            using (LinearGradientBrush b = new LinearGradientBrush(
-                new RectangleF(r.X - 1, r.Y - 1, r.Width + 2, r.Height + 2),
-                Color.FromArgb(94, 102, 252), Color.FromArgb(160, 92, 246), 44f))
-                g.FillPath(b, p);
+            using (LinearGradientBrush br = new LinearGradientBrush(
+                new RectangleF(r.X - 1, r.Y - 1, r.Width + 2, r.Height + 2), a, b, 44f))
+                g.FillPath(br, p);
 
             using (GraphicsPath p = Theme.Round(r, rad))
-            using (LinearGradientBrush b = new LinearGradientBrush(
+            using (LinearGradientBrush br = new LinearGradientBrush(
                 new RectangleF(r.X, r.Y, r.Width, r.Height * 0.55f),
                 Color.FromArgb(40, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f))
-                g.FillPath(b, p);
+                g.FillPath(br, p);
         }
 
         /// <summary>

@@ -614,6 +614,16 @@ namespace QuietScreen
             Host.Redraw();
         }
 
+        /// <summary>
+        /// 到点就执行。切到别的页之后本页收不到 OnTick，靠主循环调这个兜住，
+        /// 否则「定时关机」只在你正好盯着定时页时才成立。
+        /// </summary>
+        public void CheckFinish()
+        {
+            if (!Running) return;
+            if (Remaining() <= 0) FinishCountdown();
+        }
+
         public void CancelCountdown(bool userAction)
         {
             if (!Running) return;
@@ -636,6 +646,7 @@ namespace QuietScreen
 
             if (Program.DryRun)
             {
+                Log.I("countdown finished (dry-run, mode=" + AppState.Mode + ")");
                 error = "演练：已到点（未执行）";
                 errorStamp = DateTime.Now;
                 return;

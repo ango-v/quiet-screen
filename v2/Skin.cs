@@ -45,14 +45,14 @@ namespace QuietScreen
                 Color.FromArgb(232, 255, 255, 255));
 
             Day["orange"] = Make(C(255, 154, 94), C(255, 90, 60), Color.FromArgb(34, 255, 154, 94),
-                C(243, 238, 232), C(255, 253, 251), C(248, 240, 233),
-                C(255, 254, 253), Color.FromArgb(170, 255, 253, 250), C(241, 235, 229), C(250, 244, 239),
-                Color.FromArgb(234, 255, 252, 248));
+                C(245, 243, 240), C(253, 252, 251), C(246, 243, 240),
+                C(255, 255, 255), Color.FromArgb(176, 253, 252, 251), C(238, 235, 232), C(249, 247, 244),
+                Color.FromArgb(234, 253, 252, 250));
 
             Day["green"] = Make(C(55, 201, 160), C(42, 158, 134), Color.FromArgb(32, 55, 201, 160),
-                C(235, 242, 239), C(253, 255, 254), C(236, 245, 241),
-                C(254, 255, 254), Color.FromArgb(168, 250, 255, 253), C(231, 240, 235), C(242, 250, 246),
-                Color.FromArgb(234, 250, 255, 252));
+                C(240, 244, 242), C(252, 254, 253), C(241, 246, 244),
+                C(255, 255, 255), Color.FromArgb(172, 250, 254, 252), C(235, 240, 238), C(245, 249, 247),
+                Color.FromArgb(234, 250, 254, 252));
 
             Day["blue"] = Make(C(75, 140, 255), C(63, 198, 240), Color.FromArgb(32, 75, 140, 255),
                 C(233, 239, 248), C(252, 253, 255), C(233, 241, 251),
@@ -60,9 +60,9 @@ namespace QuietScreen
                 Color.FromArgb(234, 247, 252, 255));
 
             Day["pink"] = Make(C(255, 126, 179), C(255, 90, 138), Color.FromArgb(34, 255, 126, 179),
-                C(245, 236, 240), C(255, 252, 254), C(248, 236, 242),
-                C(255, 253, 254), Color.FromArgb(170, 255, 250, 253), C(241, 231, 237), C(251, 242, 247),
-                Color.FromArgb(234, 255, 249, 252));
+                C(245, 241, 244), C(253, 252, 253), C(247, 241, 245),
+                C(255, 255, 255), Color.FromArgb(174, 252, 251, 252), C(238, 234, 238), C(250, 246, 249),
+                Color.FromArgb(234, 252, 250, 252));
 
             NightPal["purple"] = Make(C(123, 132, 255), C(169, 108, 255), Color.FromArgb(52, 150, 96, 250),
                 C(8, 7, 12), C(33, 28, 51), C(13, 11, 22),
@@ -128,6 +128,19 @@ namespace QuietScreen
             if (string.IsNullOrEmpty(s)) s = "purple";
             if (!Day.ContainsKey(s)) s = "purple";
             Name = s;
+        }
+
+        /// <summary>给设置页的主题缩略图取色：底色、卡片色、强调色。</summary>
+        public static void Preview(string key, out Color p1, out Color bg, out Color card)
+        {
+            if (string.IsNullOrEmpty(key)) key = "purple";
+            Pal a, b;
+            if (!Day.TryGetValue(key, out a)) a = Day["purple"];
+            if (!NightPal.TryGetValue(key, out b)) b = NightPal["purple"];
+            p1 = Theme.Mix(a.P1, b.P1, Night);
+            // 缩略图的底色掺一点主色，五套主题才一眼分得开；纯用页面底色全是浅灰。
+            bg = Theme.Mix(Theme.Mix(a.Page, b.Page, Night), p1, Night > .5f ? 0.16f : 0.10f);
+            card = Theme.Mix(a.Card, b.Card, Night);
         }
 
         public static void SetNight(bool on)
@@ -256,9 +269,12 @@ namespace QuietScreen
 
         public static void CardBox(Graphics g, RectangleF r, float rad)
         {
-            Theme.Shadow(g, r, rad, Night > .5f ? 46 : 26, Dpi.F(3));
+            // 阴影只负责「浮起来一点点」，边界交给一根看得见的细线：
+            // 只靠淡阴影，白卡在浅底上会糊成一片；只靠线又太硬。
+            Theme.Shadow(g, r, rad, Night > .5f ? 42 : 20, Dpi.F(2.5f));
             Theme.Fill(g, r, rad, Card);
-            Theme.Stroke(g, r, rad, Hair, 1f);
+            Theme.Stroke(g, r, rad, Night > .5f
+                ? Color.FromArgb(34, 255, 255, 255) : Color.FromArgb(24, 17, 20, 34), 1f);
         }
 
         // 这四个是整窗文本的**唯一**出口，顺手把「字符串 + 矩形」登记给 Select，

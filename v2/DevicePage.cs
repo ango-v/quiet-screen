@@ -40,6 +40,14 @@ namespace QuietScreen
         Thread briThread;
         readonly object briLock = new object();
 
+        // 主音量：读不到时 volShown 保持 -1（界面显示不可调）
+        float volShown = -1f;
+        DateTime volStamp = DateTime.MinValue;
+        bool dragVol;
+        RectangleF rVol;
+        RectangleF rVolTrack;
+        float volLive = -1f;
+
         public DevicePage()
         {
             // 音频 + 显示器 DDC 这一套启动时要半秒，先让界面出来，后台再枚举
@@ -63,6 +71,8 @@ namespace QuietScreen
                     Host.BeginInvoke(new MethodInvoker(delegate
                     {
                         briLiveIdx = -1;       // 已经读回真实值，本地预览可以退休了
+                        Audio.ResetVolume();   // 默认输出可能变了，音量接口要重取
+                        volStamp = DateTime.MinValue;
                         Host.Redraw();
                     }));
                 }
@@ -274,16 +284,20 @@ namespace QuietScreen
             y = cMic.Bottom + Dpi.F(16);
 
             // ============ 播放设备 ============
-            y = Section(g, v, y, "播放设备", "切换系统默认输出");
-            float hSpk = Dpi.F(28) + Math.Max(1, spks.Count) * Dpi.F(46) + Dpi.F(8);
+            y = Section(g, v, y, "播放设备", "切换系统默认输出 · 拖动调音量");
+            float hVol = Dpi.F(50);
+            float hSpk = Dpi.F(28) + hVol + Math.Max(1, spks.Count) * Dpi.F(46) + Dpi.F(8);
             RectangleF cSpk = new RectangleF(v.X, y, w, hSpk);
             Skin.CardBox(g, cSpk, Dpi.F(16));
             if (spks.Count == 0)
                 Skin.TextL(g, scanning ? "正在读取设备…" : "没有检测到播放设备", Skin.F(12f), Skin.Ink3,
                     new RectangleF(cSpk.X + pad, cSpk.Y + Dpi.F(14), cSpk.Width - pad * 2, Dpi.F(24)));
+            rVol = new RectangleF(cSpk.X + Dpi.F(8), cSpk.Y + Dpi.F(6), cSpk.Width - Dpi.F(16), hVol);
+            DrawVolume(g, rVol);
             for (int i = 0; i < spks.Count; i++)
             {
-                RectangleF row = new RectangleF(cSpk.X + Dpi.F(8), cSpk.Y + Dpi.F(8) + i * Dpi.F(46),
+                RectangleF row = new RectangleF(cSpk.X + Dpi.F(8),
+                                                cSpk.Y + Dpi.F(6) + hVol + i * Dpi.F(46),
                                                 cSpk.Width - Dpi.F(16), Dpi.F(42));
                 DrawDeviceRow(g, row, spks[i], "spk");
                 spkHits.Add(new KeyValuePair<RectangleF, int>(row, i));
@@ -459,6 +473,69 @@ namespace QuietScreen
             return y + Dpi.F(24);
         }
 
+        /// <summary>默认输出的主音量。拖的时候先用本地值，松手再读回系统真值。</summary>
+        void DrawVolume(Graphics g, RectangleF row)
+        {
+            // 音量会被键盘/耳机按键改掉，节流读一次就够
+            if (!dragVol && (DateTime.Now - volStamp).TotalMilliseconds > 500)
+            {
+                volStamp = DateTime.Now;
+                float got = Audio.GetVolume();
+                if (got >= 0f) volShown = got;
+            }
+            float lv = dragVol && volLive >= 0f ? volLive : volShown;
+            bool ok = lv >= 0f;
+            if (lv < 0f) lv = 0f;
+
+            Ico.Draw(g, "spk", new RectangleF(row.X + Dpi.F(10), row.Y + Dpi.F(8), Dpi.F(16), Dpi.F(16)),
+                ok ? Skin.Ink2 : Skin.Ink3, Dpi.F(1.6f));
+            Skin.TextL(g, "主音量", Skin.F(12.5f), Skin.Ink,
+                new RectangleF(row.X + Dpi.F(34), row.Y, Dpi.F(120), Dpi.F(30)));
+            Skin.TextR(g, ok ? Math.Round(lv * 100) + " %" : "不可调", Skin.F(11.5f),
+                ok ? Skin.Ink2 : Skin.Ink3,
+                new RectangleF(row.Right - Dpi.F(76), row.Y, Dpi.F(66), Dpi.F(30)));
+
+            RectangleF track = new RectangleF(row.X + Dpi.F(34), row.Y + Dpi.F(32),
+                                              row.Width - Dpi.F(34) - Dpi.F(12), Dpi.F(6));
+            if (!ok)
+            {
+                using (Pen pen = new Pen(Skin.Track, Dpi.F(1.4f)))
+                {
+                    pen.DashStyle = DashStyle.Dot;
+                    g.DrawLine(pen, track.X, track.Y + track.Height / 2f, track.Right, track.Y + track.Height / 2f);
+                }
+                rVolTrack = RectangleF.Empty;
+                return;
+            }
+
+            Theme.Fill(g, track, Dpi.F(3), Skin.Track);
+            if (lv > 0f)
+            {
+                RectangleF fill = new RectangleF(track.X, track.Y,
+                    Math.Max(track.Height, track.Width * lv), track.Height);
+                Theme.Fill(g, fill, Dpi.F(3), Skin.P1);
+                using (SolidBrush b = new SolidBrush(Skin.Card))
+                    g.FillEllipse(b, fill.Right - Dpi.F(7), track.Y - Dpi.F(5), Dpi.F(16), Dpi.F(16));
+                using (Pen pen = new Pen(Skin.P1, Dpi.F(2f)))
+                    g.DrawEllipse(pen, fill.Right - Dpi.F(5), track.Y - Dpi.F(3), Dpi.F(12), Dpi.F(12));
+            }
+            // 命中区上下各放宽一点，不必精确压在那 6px 上
+            rVolTrack = new RectangleF(track.X, track.Y - Dpi.F(12), track.Width, Dpi.F(30));
+        }
+
+        void DragVolumeTo(float x)
+        {
+            if (rVolTrack.Width <= 0f) return;
+            float f = (x - rVolTrack.X) / rVolTrack.Width;
+            if (f < 0f) f = 0f;
+            if (f > 1f) f = 1f;
+            // 值没变就别重复写系统，省得每次鼠标抖动都走一遍 COM
+            if (dragVol && Math.Abs(f - volLive) < 0.002f) return;
+            volLive = f;
+            Audio.SetVolume(f);
+            Host.Redraw();
+        }
+
         void DrawDeviceRow(Graphics g, RectangleF row, Audio.Endpoint ep, string icon)
         {
             bool on = ep.IsDefault;
@@ -523,6 +600,15 @@ namespace QuietScreen
         {
             if (rRefresh.Contains(p)) { Rescan(true); return; }
 
+            if (!rVolTrack.IsEmpty && rVolTrack.Contains(p))
+            {
+                dragVol = true;
+                volLive = -1f;
+                DragVolumeTo(p.X);
+                Host.Capture = true;
+                return;
+            }
+
             foreach (KeyValuePair<RectangleF, int> kv in micHits)
             {
                 if (kv.Key.Contains(p))
@@ -565,6 +651,7 @@ namespace QuietScreen
 
         public override void OnMove(PointF p)
         {
+            if (dragVol) { DragVolumeTo(p.X); return; }
             if (dragBri < 0) return;
             foreach (KeyValuePair<RectangleF, int> kv in briHits)
             {
@@ -623,6 +710,18 @@ namespace QuietScreen
 
         public override void OnUp(PointF p)
         {
+            if (dragVol)
+            {
+                DragVolumeTo(p.X);
+                dragVol = false;
+                float got = Audio.GetVolume();
+                if (got >= 0f) volShown = got;
+                volLive = -1f;
+                volStamp = DateTime.Now;
+                Host.Capture = false;
+                Host.Redraw();
+                return;
+            }
             if (dragBri >= 0)
             {
                 int idx = dragBri;

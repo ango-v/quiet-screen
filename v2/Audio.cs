@@ -176,5 +176,118 @@ namespace QuietScreen
                 return false;
             }
         }
+
+        // ---------- 音量（默认输出） ----------
+        [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"),
+         InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IAudioEndpointVolume
+        {
+            int RegisterControlChangeNotify(IntPtr cb);
+            int UnregisterControlChangeNotify(IntPtr cb);
+            int GetChannelCount(out uint count);
+            int SetMasterVolumeLevel(float db, ref Guid ctx);
+            int SetMasterVolumeLevelScalar(float level, ref Guid ctx);
+            int GetMasterVolumeLevel(out float db);
+            int GetMasterVolumeLevelScalar(out float level);
+            int SetChannelVolumeLevel(uint ch, float db, ref Guid ctx);
+            int SetChannelVolumeLevelScalar(uint ch, float level, ref Guid ctx);
+            int GetChannelVolumeLevel(uint ch, out float db);
+            int GetChannelVolumeLevelScalar(uint ch, out float level);
+            int SetMute(bool mute, ref Guid ctx);
+            int GetMute(out bool mute);
+            int GetVolumeStepInfo(out uint step, out uint stepCount);
+            int VolumeStepUp(ref Guid ctx);
+            int VolumeStepDown(ref Guid ctx);
+            int QueryHardwareSupport(out uint mask);
+            int GetVolumeRange(out float min, out float max, out float inc);
+        }
+
+        static readonly Guid IID_IAudioEndpointVolume = new Guid("5CDF2C82-841E-4546-9722-0CF74078229A");
+        static IAudioEndpointVolume volIface;
+
+        /// <summary>默认输出设备的音量接口。设备换了之后由 ResetVolume 丢掉重取。</summary>
+        static IAudioEndpointVolume Vol()
+        {
+            if (volIface != null) return volIface;
+            IMMDeviceEnumerator en = null;
+            IMMDevice dev = null;
+            try
+            {
+                en = (IMMDeviceEnumerator)new MMDeviceEnumerator();
+                if (en.GetDefaultAudioEndpoint(0, 0, out dev) != 0 || dev == null) return null;
+                Guid iid = IID_IAudioEndpointVolume;
+                IntPtr p;
+                if (dev.Activate(ref iid, 23, IntPtr.Zero, out p) != 0 || p == IntPtr.Zero) return null;
+                volIface = (IAudioEndpointVolume)Marshal.GetObjectForIUnknown(p);
+                Marshal.Release(p);
+            }
+            catch (Exception ex) { Log.I("volume open: " + ex.Message); volIface = null; }
+            finally
+            {
+                if (dev != null) try { Marshal.ReleaseComObject(dev); } catch { }
+                if (en != null) try { Marshal.ReleaseComObject(en); } catch { }
+            }
+            return volIface;
+        }
+
+        public static void ResetVolume()
+        {
+            IAudioEndpointVolume v = volIface;
+            volIface = null;
+            if (v != null) try { Marshal.ReleaseComObject(v); } catch { }
+        }
+
+        /// <summary>0..1，读不到返回 -1。</summary>
+        public static float GetVolume()
+        {
+            try
+            {
+                IAudioEndpointVolume v = Vol();
+                if (v == null) return -1f;
+                float lv;
+                if (v.GetMasterVolumeLevelScalar(out lv) != 0) { ResetVolume(); return -1f; }
+                return lv;
+            }
+            catch { ResetVolume(); return -1f; }
+        }
+
+        public static bool SetVolume(float level)
+        {
+            try
+            {
+                IAudioEndpointVolume v = Vol();
+                if (v == null) return false;
+                if (level < 0f) level = 0f;
+                if (level > 1f) level = 1f;
+                Guid ctx = Guid.Empty;
+                if (v.SetMasterVolumeLevelScalar(level, ref ctx) != 0) { ResetVolume(); return false; }
+                return true;
+            }
+            catch { ResetVolume(); return false; }
+        }
+
+        public static bool GetMute()
+        {
+            try
+            {
+                IAudioEndpointVolume v = Vol();
+                if (v == null) return false;
+                bool m;
+                return v.GetMute(out m) == 0 && m;
+            }
+            catch { return false; }
+        }
+
+        public static void SetMute(bool on)
+        {
+            try
+            {
+                IAudioEndpointVolume v = Vol();
+                if (v == null) return;
+                Guid ctx = Guid.Empty;
+                v.SetMute(on, ref ctx);
+            }
+            catch { }
+        }
     }
 }

@@ -235,7 +235,8 @@ namespace QuietScreen
 
             // 直接停在某一页（配合 --perf 测各页开销）
             int pageArg = IntArg(args, "--page=");
-            if (pageArg > 0)
+            int autoSec = IntArg(args, "--auto=");
+            if (pageArg > 0 && autoSec <= 0)
             {
                 ShellForm f = new ShellForm();
                 f.Show();
@@ -259,8 +260,8 @@ namespace QuietScreen
                 return;
             }
 
-            // 倒计时自检：走真实"开始倒计时"路径（配合 --dry-run 不真的黑屏/关机）
-            int autoSec = IntArg(args, "--auto=");
+            // 倒计时自检：走真实"开始倒计时"路径（配合 --dry-run 不真的黑屏/关机）。
+            // 带上 --page=N 会在倒计时开始后切走，用来验证「离开定时页到点仍然执行」。
             if (autoSec > 0)
             {
                 ShellForm f = new ShellForm();
@@ -272,6 +273,19 @@ namespace QuietScreen
                     auto.Stop();
                     auto.Dispose();
                     f.SelfTestCountdown(autoSec);
+                    if (pageArg > 0)
+                    {
+                        System.Windows.Forms.Timer go = new System.Windows.Forms.Timer();
+                        go.Interval = 1200;
+                        go.Tick += delegate
+                        {
+                            go.Stop();
+                            go.Dispose();
+                            f.SetExpanded(true);
+                            f.Go(pageArg);
+                        };
+                        go.Start();
+                    }
                 };
                 auto.Start();
                 Application.Run(f);

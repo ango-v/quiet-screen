@@ -20,6 +20,22 @@ namespace QuietScreen
         readonly string[] ChipNames = new string[] { "全部", "CPU", "内存", "磁盘" };
         string toast;
         DateTime toastStamp = DateTime.MinValue;
+        bool iconHooked;
+
+        void HookIcons()
+        {
+            if (iconHooked) return;
+            iconHooked = true;
+            ProcIcon.Init(delegate
+            {
+                try
+                {
+                    if (Host != null && Host.IsHandleCreated)
+                        Host.BeginInvoke(new MethodInvoker(delegate { Host.Redraw(); }));
+                }
+                catch { }
+            });
+        }
 
         public override void Layout()
         {
@@ -69,6 +85,7 @@ namespace QuietScreen
         public override void Draw(Graphics g, RectangleF v)
         {
             lastFrame = DateTime.Now;
+            HookIcons();
             // 筛选
             float x = rChips.X;
             for (int i = 0; i < ChipNames.Length; i++)
@@ -86,7 +103,7 @@ namespace QuietScreen
             List<Probe.ProcRow> rows = Rows();
 
             // 表头
-            Skin.TextL(g, "名称", Skin.F(11f), Skin.Ink3, new RectangleF(rHead.X + Dpi.F(16), rHead.Y, Dpi.F(220), rHead.Height));
+            Skin.TextL(g, "名称", Skin.F(11f), Skin.Ink3, new RectangleF(rHead.X + Dpi.F(40), rHead.Y, Dpi.F(196), rHead.Height));
             Skin.TextR(g, "CPU", Skin.F(11f), Skin.Ink3, new RectangleF(rHead.Right - Dpi.F(258), rHead.Y, Dpi.F(62), rHead.Height));
             Skin.TextR(g, "内存", Skin.F(11f), Skin.Ink3, new RectangleF(rHead.Right - Dpi.F(186), rHead.Y, Dpi.F(70), rHead.Height));
             Skin.TextR(g, "磁盘", Skin.F(11f), Skin.Ink3, new RectangleF(rHead.Right - Dpi.F(108), rHead.Y, Dpi.F(88), rHead.Height));
@@ -111,7 +128,19 @@ namespace QuietScreen
                 else if (i == lastRow) Theme.Fill(g, row, Dpi.F(8), Skin.Night > .5f ? Color.FromArgb(20, 255, 255, 255) : Color.FromArgb(245, 246, 250));
 
                 Font fn = Skin.F(12.5f);
-                RectangleF nameRect = new RectangleF(row.X + Dpi.F(12), row.Y, row.Width - Dpi.F(320), rowH);
+                // 应用图标：缓存里没有就先画个浅灰方块，后台取到后自然补上，行高不变不会跳
+                RectangleF iconRect = new RectangleF(row.X + Dpi.F(12),
+                    row.Y + (rowH - Dpi.F(16)) / 2f, Dpi.F(16), Dpi.F(16));
+                Bitmap bi = ProcIcon.Get(pr.Path);
+                if (bi != null) g.DrawImage(bi, iconRect);
+                else
+                {
+                    using (SolidBrush b = new SolidBrush(Skin.Night > .5f
+                        ? Color.FromArgb(46, 255, 255, 255) : Color.FromArgb(222, 225, 234)))
+                        g.FillRectangle(b, iconRect.X + Dpi.F(3), iconRect.Y + Dpi.F(3),
+                            Dpi.F(10), Dpi.F(10));
+                }
+                RectangleF nameRect = new RectangleF(row.X + Dpi.F(36), row.Y, row.Width - Dpi.F(344), rowH);
                 Skin.TextL(g, pr.Name, fn, Skin.Ink, nameRect);
                 float nw = g.MeasureString(pr.Name, fn, 400, StringFormat.GenericTypographic).Width * 1.0f;
                 Skin.TextL(g, pr.Pid.ToString(), Skin.F(10f), Skin.Ink3,
