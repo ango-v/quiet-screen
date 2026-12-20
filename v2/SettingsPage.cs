@@ -39,14 +39,11 @@ namespace QuietScreen
 
             // 主题不再是「一块纯色」：每个选项画一张小窗口缩略图，
             // 底色、卡片、强调色一起给出来，选之前就能看出整套长什么样。
-            float sw = Dpi.F(84);
             float sh = Dpi.F(56);
-            float gap = Dpi.F(18);
-            float startX = card.X + pad;
             float sy = card.Y + Dpi.F(46);
             for (int i = 0; i < 5; i++)
             {
-                RectangleF sq = new RectangleF(startX + i * (sw + gap), sy, sw, sh);
+                RectangleF sq = TileRect(card, i);
                 bool on = AppState.Skin == SkinKeys[i];
                 Color p1, bgc, cdc;
                 Skin.Preview(SkinKeys[i], out p1, out bgc, out cdc);
@@ -174,27 +171,34 @@ namespace QuietScreen
             return swr;
         }
 
+        /// <summary>主题缩略图的矩形；绘制和点击命中必须共用这一份，否则点了没反应。</summary>
+        static RectangleF TileRect(RectangleF card, int i)
+        {
+            float sw = Dpi.F(84);
+            float sh = Dpi.F(56);
+            float gap = Dpi.F(18);
+            return new RectangleF(card.X + Dpi.F(16) + i * (sw + gap), card.Y + Dpi.F(46), sw, sh);
+        }
+
         public override void OnDown(PointF p)
         {
-            // 色卡
+            // 主题缩略图（命中区比块本身大一圈，把下面的名字也算进去）
             if (rSkinCard.Contains(p))
             {
-                float pad = Dpi.F(16);
-                float sw = Dpi.F(42);
-                float gap = Dpi.F(15);
-                float startX = rSkinCard.X + pad;
-                float sy = rSkinCard.Y + Dpi.F(48);
                 for (int i = 0; i < 5; i++)
                 {
-                    RectangleF sq = new RectangleF(startX + i * (sw + gap), sy, sw, sw + Dpi.F(24));
-                    if (sq.Contains(p))
-                    {
-                        AppState.Skin = SkinKeys[i];
-                        Skin.SetSkin(SkinKeys[i]);
-                        AppState.Save();
-                        Host.Redraw();
-                        return;
-                    }
+                    RectangleF t = TileRect(rSkinCard, i);
+                    RectangleF hit = new RectangleF(t.X - Dpi.F(6), t.Y - Dpi.F(4),
+                        t.Width + Dpi.F(12), t.Height + Dpi.F(26));
+                    if (!hit.Contains(p)) continue;
+
+                    // 点的就是当前主题：什么都不用做，别白白重绘一遍
+                    if (AppState.Skin == SkinKeys[i]) return;
+                    AppState.Skin = SkinKeys[i];
+                    Skin.SetSkin(SkinKeys[i]);
+                    AppState.Save();
+                    Host.Redraw();
+                    return;
                 }
             }
 
