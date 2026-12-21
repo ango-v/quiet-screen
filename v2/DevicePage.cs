@@ -345,7 +345,7 @@ namespace QuietScreen
                         pen.DashStyle = DashStyle.Dot;
                         g.DrawLine(pen, track.X, track.Y + track.Height / 2f, track.Right, track.Y + track.Height / 2f);
                     }
-                    Skin.TextL(g, "这台显示器没开放 DDC/CI，亮度只能在显示器按钮上调",
+                    Skin.TextL(g, "这台显示器只能用机身按钮调亮度",
                         Skin.F(10f), Skin.Ink3,
                         new RectangleF(cBri.X + pad, track.Bottom + Dpi.F(4), cBri.Width - pad * 2, Dpi.F(16)));
                 }

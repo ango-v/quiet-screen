@@ -90,9 +90,9 @@ namespace QuietScreen
             rSw2 = Row(g, c2r, ref ry2, "传完自动关机", "下载静默满 5 分钟 · 关机前 60 秒可取消", "", true);
             rSw3 = Row(g, c2r, ref ry2, "开机自动启动", "随系统登录启动", "", true);
             rSw5 = Row(g, c2r, ref ry2, "关掉后仍可呼出",
-                "留在后台占着热键，程序退出后按一下也能拉起来 · 不需要管理员权限", "", true);
+                "主界面关掉后，按一下也能叫回来", "", true);
             Row(g, c2r, ref ry2, "呼出热键", "Esc 下面那个 ` 键", "Ctrl + Shift + ~", true);
-            Row(g, c2r, ref ry2, "退出息屏热键", "同 UU 远程：Ctrl+Alt+P，撞车自动换下一个", "Ctrl + Alt + P", true);
+            Row(g, c2r, ref ry2, "退出息屏热键", "任何时候按都生效", "Ctrl + Alt + P", true);
             rSw4 = Row(g, c2r, ref ry2, "刷新间隔", "0.5 秒更灵敏，2 秒更省电",
                 AppState.RefreshMs == 500 ? "0.5 秒" : (AppState.RefreshMs == 2000 ? "2.0 秒" : "1.0 秒"), true);
 
@@ -103,7 +103,7 @@ namespace QuietScreen
             Skin.CardBox(g, c3, Dpi.F(16));
             float ry3 = c3.Y + Dpi.F(6);
             Row(g, c3, ref ry3, "数据与日志", Program.DataDir, "打开", false);
-            Row(g, c3, ref ry3, "版本", AppState.Version + " · 本地构建", "", false);
+            Row(g, c3, ref ry3, "版本", AppState.Version, "", false);
 
             y = c3.Bottom + Dpi.F(20);
             // 同 MonitorPage：y 已含 -Scroll，算上限时要加回，避免形成滚动反馈振荡

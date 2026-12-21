@@ -547,7 +547,7 @@ namespace QuietScreen
             {
                 tray = new NotifyIcon();
                 tray.Icon = IconFactory.Render(32) != null ? Icon.FromHandle(IconFactory.Render(32).GetHicon()) : SystemIcons.Application;
-                tray.Text = "静屏 · 定时黑屏 / 定时关机";
+                tray.Text = "静屏 · 定时熄屏 / 定时关机";
                 tray.Visible = false;
                 ContextMenuStrip m = new ContextMenuStrip();
                 m.Items.Add("打开静屏", null, delegate { ShowUp(); });
@@ -558,7 +558,7 @@ namespace QuietScreen
                     if (t != null) t.ToggleRun();
                 });
                 m.Items.Add(new ToolStripSeparator());
-                m.Items.Add("立即息屏（本机熄屏 · 远程可操作）  Ctrl+Alt+B", null, delegate { TogglePrivacy(); });
+                m.Items.Add("立即息屏  Ctrl+Alt+B", null, delegate { TogglePrivacy(); });
                 m.Items.Add(new ToolStripSeparator());
                 m.Items.Add("取消计划关机", null, delegate
                 {

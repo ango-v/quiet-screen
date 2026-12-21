@@ -281,9 +281,9 @@ namespace QuietScreen
         {
             switch (AppState.After)
             {
-                case 1: return "全屏黑 · 远程可见桌面";
-                case 2: return "铺遮挡图 · 远程可见桌面";
-                default: return "熄屏 · 背光归零 · 远程可见桌面";
+                case 1: return "全屏黑 · 远程照常操作";
+                case 2: return "铺遮挡图 · 远程照常操作";
+                default: return "熄屏 · 远程照常操作";
             }
         }
 
@@ -291,9 +291,9 @@ namespace QuietScreen
         {
             switch (AppState.After)
             {
-                case 1: return running ? "到点全屏黑" : "熄屏 · 远程可见桌面";
-                case 2: return running ? "到点铺图" : "熄屏 · 远程可见桌面";
-                default: return running ? "到点熄屏" : "熄屏 · 远程可见桌面";
+                case 1: return running ? "到点全屏黑" : "熄屏 · 远程照常操作";
+                case 2: return running ? "到点铺图" : "熄屏 · 远程照常操作";
+                default: return running ? "到点熄屏" : "熄屏 · 远程照常操作";
             }
         }
 
