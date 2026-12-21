@@ -403,7 +403,10 @@ namespace QuietScreen
             int col = WheelColumn(p);
             if (col < 0) return;
             if (editCol >= 0) CommitEdit();
-            target[col] = Math.Round(pos[col]) + (delta > 0 ? 1 : -1);
+            // 连续滚时以「正在前往的目标」为基准，不能用 pos 取整，
+            // 否则上一格的缓动还没走完就又取整，越滚跳得越多
+            double from = targetOn[col] ? Math.Round(target[col]) : Math.Round(pos[col]);
+            target[col] = from + (delta > 0 ? 1 : -1);
             targetOn[col] = true;
             vel[col] = 0;
             if (error != null) error = null;
@@ -445,7 +448,7 @@ namespace QuietScreen
                 {
                     double d = target[c] - pos[c];
                     if (Math.Abs(d) < 0.004) { pos[c] = target[c]; targetOn[c] = false; }
-                    else pos[c] += d * 0.26;
+                    else pos[c] += d * (Math.Abs(d) > 1.2 ? 0.34 : 0.26);
                     continue;
                 }
                 if (Math.Abs(vel[c]) > 0.012) { pos[c] += vel[c]; vel[c] *= 0.88; continue; }
