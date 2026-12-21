@@ -36,7 +36,7 @@ namespace QuietScreen
         public static int Style { get { Session s = current; return s == null ? -1 : s.Style; } }
 
         /// <summary>本次实际用上的退出热键文案（注册失败时为空）。</summary>
-        public static volatile string ExitLabel = "Ctrl + Alt + Q";
+        public static volatile string ExitLabel = "Ctrl + Alt + P";
 
         /// <summary>遮罩结束（无论何种原因）时触发，回调可能不在 UI 线程。</summary>
         public static event EventHandler Ended;
@@ -135,6 +135,8 @@ namespace QuietScreen
             int watchTicks;
             bool hotkeyOk;
             int hotkeyId = 0x5151;
+            readonly bool[] kPrev = new bool[256];
+            readonly bool[] kCur = new bool[256];
 
             public Session(int style, string coverPath)
             {
@@ -156,8 +158,10 @@ namespace QuietScreen
                     {
                         string label;
                         hotkeyOk = TryHotkey(sink.Handle, out label);
-                        ExitLabel = hotkeyOk ? label : "";
-                        Log.I("blank: hotkey " + (hotkeyOk ? label : "none") + " err=" + Marshal.GetLastWin32Error());
+                        // 注册成功用系统的；被占也无所谓，轮询兜底能保证 Ctrl+Alt+P 生效，
+                        // 所以界面上统一只告诉用户这一个键。
+                        ExitLabel = "Ctrl + Alt + P";
+                        Log.I("blank: hotkey reg=" + (hotkeyOk ? label : "none") + " err=" + Marshal.GetLastWin32Error());
                     }
                     catch { }
 
@@ -272,14 +276,12 @@ namespace QuietScreen
             bool TryHotkey(IntPtr hwnd, out string label)
             {
                 label = "";
-                uint[] mods = new uint[]
-                {
-                    Native.MOD_CONTROL | Native.MOD_ALT,
-                    Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_SHIFT,
-                    Native.MOD_CONTROL | Native.MOD_ALT
-                };
-                uint[] keys = new uint[] { Native.VK_Q, Native.VK_Q, 0x79 /* F10 */ };
-                string[] names = new string[] { "Ctrl + Alt + Q", "Ctrl + Alt + Shift + Q", "Ctrl + Alt + F10" };
+                // 首选 Ctrl + Alt + P：跟 UU 远程被控端解除防窥的键一致，用惯了就不用改习惯。
+                // 被别的软件占了就按顺序退让，四个都不行就只靠托盘 / 进程结束。
+                uint ca = Native.MOD_CONTROL | Native.MOD_ALT;
+                uint[] mods = new uint[] { ca, ca | Native.MOD_SHIFT, ca, ca };
+                uint[] keys = new uint[] { 0x50 /* P */, 0x50 /* P */, Native.VK_Q, 0x79 /* F10 */ };
+                string[] names = new string[] { "Ctrl + Alt + P", "Ctrl + Alt + Shift + P", "Ctrl + Alt + Q", "Ctrl + Alt + F10" };
                 for (int i = 0; i < keys.Length; i++)
                 {
                     if (Native.RegisterHotKey(hwnd, 0x5151 + i, mods[i], keys[i]))
@@ -290,6 +292,25 @@ namespace QuietScreen
                     }
                 }
                 return false;
+            }
+
+            /// <summary>
+            /// 不依赖 RegisterHotKey 的按键轮询：Ctrl+Alt+P 常被别的软件先占掉（err=1409），
+            /// 注册不上就按不了。这里直接读键状态，只要三个键同时按住、P 是新按下就退出。
+            /// 只读状态、不装钩子，不会拖系统输入。
+            /// </summary>
+            void PollHotkey()
+            {
+                Native.SnapshotKeys(kCur);
+                bool ctrl = kCur[0x11] || kCur[0xA2] || kCur[0xA3];
+                bool alt = kCur[0x12] || kCur[0xA4] || kCur[0xA5];
+                if (ctrl && alt)
+                {
+                    if (kCur[0x50] && !kPrev[0x50]) { Dismiss("keys P"); }
+                    else if (kCur[0x51] && !kPrev[0x51]) { Dismiss("keys Q"); }
+                    else if (kCur[0x79] && !kPrev[0x79]) { Dismiss("keys F10"); }
+                }
+                Array.Copy(kCur, kPrev, 256);
             }
 
             void OnFormClosed(object sender, FormClosedEventArgs e)
@@ -306,6 +327,9 @@ namespace QuietScreen
                     if (Volatile.Read(ref closeRequested) != 0) { CloseAll(); return; }
 
                     watchTicks++;
+
+                    PollHotkey();
+                    if (Volatile.Read(ref closeRequested) != 0) { CloseAll(); return; }
 
                     // 有些显示器被系统或别的软件重置亮度，定期重申一次
                     if (Style == StyleOff && (watchTicks % 50) == 0)
