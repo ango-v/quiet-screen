@@ -92,7 +92,7 @@ namespace QuietScreen
             rSw5 = Row(g, c2r, ref ry2, "关掉后仍可呼出",
                 "留在后台占着热键，程序退出后按一下也能拉起来 · 不需要管理员权限", "", true);
             Row(g, c2r, ref ry2, "呼出热键", "Esc 下面那个 ` 键", "Ctrl + Shift + ~", true);
-            Row(g, c2r, ref ry2, "退出防窥热键", "和别人撞车时自动换下一个组合", "Ctrl + Alt + F10", true);
+            Row(g, c2r, ref ry2, "退出息屏热键", "和别人撞车时自动换下一个组合", "Ctrl + Alt + F10", true);
             rSw4 = Row(g, c2r, ref ry2, "刷新间隔", "0.5 秒更灵敏，2 秒更省电",
                 AppState.RefreshMs == 500 ? "0.5 秒" : (AppState.RefreshMs == 2000 ? "2.0 秒" : "1.0 秒"), true);
 

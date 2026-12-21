@@ -8,11 +8,11 @@ namespace QuietScreen
     static class AppState
     {
         /// <summary>界面显示的版本号。改这里的时候，v2\Version.cs 的 AssemblyVersion 必须同步。</summary>
-        public const string Version = "2.13.4";
+        public const string Version = "2.14.0";
         public static DateTime BootAt;
 
-        public static int Mode = 0;          // 0 黑屏 / 1 关机
-        public static int After = 0;         // 0 锁屏 / 1 防窥
+        public static int Mode = 0;          // 0 熄屏 / 1 关机
+        public static int After = 0;         // 0 黑屏遮罩 / 1 熄屏（背光归零） / 2 图屏
         public static bool Night = false;    // 深夜模式
         public static string Skin = "purple"; // purple / orange / green / blue / pink
         public static int H, M, S;           // 定时值
@@ -23,6 +23,7 @@ namespace QuietScreen
         public static string BgImage = "";        // 自定义背景图路径
         public static string CustomA = "", CustomB = "";  // 自定义主题色 #RRGGBB
         public static int WinW, WinH;             // 紧凑形态下用户拖出来的窗口尺寸（0 = 用预设）
+        public static int BriBase = 60;            // 平时屏幕亮度，息屏前记录下来，退出时照这个还原
 
         static string FilePath { get { return Path.Combine(Program.DataDir, "config.ini"); } }
 
@@ -32,7 +33,6 @@ namespace QuietScreen
             {
                 if (!File.Exists(FilePath)) return;
                 string[] lines = File.ReadAllLines(FilePath, Encoding.UTF8);
-                int lockOn = 1;
                 int afterOn = -1;
                 for (int i = 0; i < lines.Length; i++)
                 {
@@ -47,7 +47,6 @@ namespace QuietScreen
                     else if (k == "h") H = n;
                     else if (k == "m") M = n;
                     else if (k == "s") S = n;
-                    else if (k == "lock") lockOn = n;
                     else if (k == "after") afterOn = n;
                     else if (k == "night") Night = n != 0;
                     else if (k == "skin") Skin = v;
@@ -60,8 +59,9 @@ namespace QuietScreen
                     else if (k == "custom2") CustomB = v;
                     else if (k == "winw") WinW = n;
                     else if (k == "winh") WinH = n;
+                    else if (k == "bribase") BriBase = n > 0 ? n : 60;
                 }
-                After = afterOn >= 0 ? (afterOn == 1 ? 1 : 0) : (lockOn != 0 ? 0 : 1);
+                After = afterOn >= 0 ? Math.Max(0, Math.Min(2, afterOn)) : 0;
                 if (H < 0) H = 0; if (H > 23) H = 23;
                 if (M < 0) M = 0; if (M > 59) M = 59;
                 if (S < 0) S = 0; if (S > 59) S = 59;
@@ -90,6 +90,7 @@ namespace QuietScreen
                 if (!string.IsNullOrEmpty(CustomB)) sb.AppendLine("custom2=" + CustomB);
                 sb.AppendLine("winw=" + WinW);
                 sb.AppendLine("winh=" + WinH);
+                sb.AppendLine("bribase=" + BriBase);
                 File.WriteAllText(FilePath, sb.ToString(), Encoding.UTF8);
             }
             catch (Exception ex) { Log.I("settings save: " + ex.Message); }

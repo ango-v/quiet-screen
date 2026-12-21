@@ -90,7 +90,7 @@ namespace QuietScreen
         // ---------------- 分段 ----------------
         void DrawSeg(Graphics g)
         {
-            Skin.Seg(g, rSeg, new string[] { "黑屏", "关机" }, AppState.Mode, AppState.Mode == 1);
+            Skin.Seg(g, rSeg, new string[] { "息屏", "关机" }, AppState.Mode, AppState.Mode == 1);
         }
 
         // ---------------- 滚轮 ----------------
@@ -223,7 +223,7 @@ namespace QuietScreen
             int a = dim ? 120 : 255;
 
             Color ic = Color.FromArgb(a, Skin.Ink2);
-            Ico.Draw(g, "lock", new RectangleF(rAfter.X + Dpi.F(2), rAfter.Y + Dpi.F(7), Dpi.F(16), Dpi.F(16)), ic, Dpi.F(1.6f));
+            Ico.Draw(g, "screen", new RectangleF(rAfter.X + Dpi.F(2), rAfter.Y + Dpi.F(7), Dpi.F(16), Dpi.F(16)), ic, Dpi.F(1.6f));
             Skin.TextL(g, "到点后", Skin.F(13f), Color.FromArgb(a, Skin.Ink),
                 new RectangleF(rAfter.X + Dpi.F(26), rAfter.Y, Dpi.F(120), rAfter.Height));
 
@@ -233,7 +233,7 @@ namespace QuietScreen
                     new RectangleF(rAfter.X + Dpi.F(90), rAfter.Y, Dpi.F(160), rAfter.Height));
                 return;
             }
-            Skin.Seg(g, rAfterSeg, new string[] { "锁屏", "防窥" }, AppState.After, false);
+            Skin.Seg(g, rAfterSeg, new string[] { "熄屏", "黑屏", "图屏" }, AppState.After, false);
         }
 
         void DrawCta(Graphics g)
@@ -261,9 +261,30 @@ namespace QuietScreen
                 int rem = Remaining();
                 label = "取消倒计时 · " + (rem / 60).ToString("00") + ":" + (rem % 60).ToString("00");
             }
-            else label = AppState.Mode == 1 ? "开始倒计时 · 关机" : "开始倒计时 · 黑屏";
+            else label = AppState.Mode == 1 ? "开始倒计时 · 关机" : "开始倒计时 · " + AfterShort();
 
             Skin.TextC(g, label, Skin.FB(15.5f), Color.White, r);
+        }
+
+        static string AfterShort()
+        {
+            switch (AppState.After)
+            {
+                case 1: return "黑屏";
+                case 2: return "图屏";
+                default: return "熄屏";
+            }
+        }
+
+        static string AfterLabel(bool running)
+        {
+            string head = running ? "到点" : "就绪 · 到点";
+            switch (AppState.After)
+            {
+                case 1: return head + "全屏黑 · 远程可见桌面";
+                case 2: return head + "铺遮挡图 · 远程可见桌面";
+                default: return head + "熄屏 · 远程可见桌面";
+            }
         }
 
         void DrawStatus(Graphics g)
@@ -273,17 +294,17 @@ namespace QuietScreen
             Color dot;
             if (Running)
             {
-                s = "倒计时中 · " + (AppState.Mode == 1 ? "到点关机" : (AppState.After == 0 ? "到点锁屏" : "到点防窥"));
+                s = "倒计时中 · " + (AppState.Mode == 1 ? "到点关机" : AfterLabel(true));
                 dot = Skin.Acc1;
             }
             else if (Blanker.Active)
             {
-                s = "防窥中 · 任意新按键或鼠标移动即可退出";
+                s = "息屏中 · 按 " + (Blanker.ExitLabel.Length > 0 ? Blanker.ExitLabel : "Ctrl+Alt+B") + " 恢复";
                 dot = Skin.Acc1;
             }
             else
             {
-                s = AppState.Mode == 1 ? "就绪 · 关机模式" : (AppState.After == 0 ? "就绪 · 到点锁屏 · 系统锁屏" : "就绪 · 到点全黑 · 远程可见桌面");
+                s = AppState.Mode == 1 ? "就绪 · 关机模式" : AfterLabel(false);
                 dot = Skin.Ink3;
             }
 
@@ -316,7 +337,11 @@ namespace QuietScreen
 
             if (!Running && AppState.Mode == 0 && rAfterSeg.Contains(p))
             {
-                AppState.After = p.X < rAfterSeg.X + rAfterSeg.Width / 2f ? 0 : 1;
+                float segW = rAfterSeg.Width / 3f;
+                int k = (int)((p.X - rAfterSeg.X) / segW);
+                if (k < 0) k = 0;
+                if (k > 2) k = 2;
+                AppState.After = k;
                 AppState.Save();
                 return;
             }
@@ -658,21 +683,10 @@ namespace QuietScreen
             }
             else
             {
-                if (AppState.After == 0)
-                {
-                    // 真正的系统锁屏（等同 Win+L）：到点直接锁，不再用「一动鼠标就散」的遮罩。
-                    // 只有系统拒绝锁屏（极少数环境）时才退回黑屏遮罩兜底。
-                    bool locked = false;
-                    try { locked = Native.LockWorkStation(); }
-                    catch (Exception ex) { Log.I("lock station failed: " + ex.Message); }
-                    Log.I("lock station = " + locked);
-                    if (!locked) Blanker.Start(true);
-                }
-                else
-                {
-                    Power.HoldDisplay(true);
-                    Blanker.Start(false, true);
-                }
+                // 到点息屏：屏熄掉、机器照跑，远程端连进来照样能看到并操作桌面
+                Power.HoldDisplay(true);
+                Host.Hide();
+                Blanker.Start(AppState.After, AppState.BgImage);
             }
             Host.Redraw();
         }

@@ -82,8 +82,8 @@ namespace QuietScreen
         [DllImport("user32.dll", SetLastError = true)]
         static extern bool UnregisterHotKey(IntPtr hWnd, int id);
         const int WM_HOTKEY = 0x0312;
-        const int HK_ID = 0x5201;   // 不能撞 Blanker 的 0x5151~（退出防窥热键）
-        const int HK_ID_P = 0x5202; // 随时进 / 出 远程防窥
+        const int HK_ID = 0x5201;   // 不能撞 Blanker 的 0x5151~（退出息屏热键）
+        const int HK_ID_P = 0x5202; // 随时进 / 出息屏
         const uint MOD_ALT = 0x0001, MOD_CTRL = 0x0002, MOD_SHIFT = 0x0004, MOD_NOREPEAT = 0x4000;
         const uint VK_OEM_3 = 0xC0, VK_B = 0x42;
         public bool HotKeyOk;
@@ -223,6 +223,23 @@ namespace QuietScreen
 
             Probe.ReadNetInfo();
             Probe.ReadHardwareAsync();
+
+            // 息屏结束（到点、热键、会话被锁）把主界面还回来，别让程序留在隐形状态
+            Blanker.Ended += delegate
+            {
+                try
+                {
+                    if (IsDisposed || !IsHandleCreated) return;
+                    BeginInvoke((Action)delegate
+                    {
+                        if (Blanker.Active) return;
+                        if (!Visible) Show();
+                        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+                        Activate();
+                    });
+                }
+                catch { }
+            };
 
             // 预热：先采一次基准，200ms 后再采一次，首屏就有真实数值
             Probe.TickCpu(); Probe.TickMem();
@@ -511,14 +528,15 @@ namespace QuietScreen
             base.OnFormClosing(e);
         }
 
-        /// <summary>随时进出「远程防窥」：本机全黑、遮罩不进屏幕采集，远程端照常看和操作。</summary>
+        /// <summary>随时进出息屏：本机屏熄掉，桌面照常跑，远程端照常看和操作。</summary>
         public void TogglePrivacy()
         {
             try
             {
-                if (Blanker.Privacy) { Blanker.Stop(); return; }
+                if (Blanker.Active) { Blanker.Stop(); return; }
                 Power.HoldDisplay(true);
-                Blanker.Start(false, true);
+                Hide();   // 主界面不能留在屏幕上，否则它就是那块「盖在上面的色块」
+                Blanker.Start(AppState.After, AppState.BgImage);
             }
             catch (Exception ex) { Log.I("toggle privacy: " + ex.Message); }
         }
@@ -540,7 +558,7 @@ namespace QuietScreen
                     if (t != null) t.ToggleRun();
                 });
                 m.Items.Add(new ToolStripSeparator());
-                m.Items.Add("远程防窥（本机黑屏 · 远程可操作）  Ctrl+Alt+B", null, delegate { TogglePrivacy(); });
+                m.Items.Add("立即息屏（本机熄屏 · 远程可操作）  Ctrl+Alt+B", null, delegate { TogglePrivacy(); });
                 m.Items.Add(new ToolStripSeparator());
                 m.Items.Add("取消计划关机", null, delegate
                 {

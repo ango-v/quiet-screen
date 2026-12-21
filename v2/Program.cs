@@ -80,22 +80,23 @@ namespace QuietScreen
             if (blankSec > 0)
             {
                 Log.I("selftest: blank " + blankSec + "s");
-                Blanker.Start(false);
+                if (Has(args, "--no-wda")) Blanker.NoWda = true;
+                Blanker.Start(Blanker.StyleBlack);
                 Thread.Sleep(blankSec * 1000);
                 Blanker.Stop();
-                Thread.Sleep(700);
+                Thread.Sleep(900);
                 return;
             }
 
-            int privacySec = IntArg(args, "--privacy=");
+            int privacySec = IntArg(args, "--off=");
             if (privacySec > 0)
             {
-                Log.I("selftest: privacy " + privacySec + "s");
+                Log.I("selftest: off " + privacySec + "s");
                 Power.HoldDisplay(true);
-                Blanker.Start(false, true);
+                Blanker.Start(Blanker.StyleOff);
                 Thread.Sleep(privacySec * 1000);
                 Blanker.Stop();
-                Thread.Sleep(700);
+                Thread.Sleep(900);
                 Power.HoldDisplay(false);
                 return;
             }
@@ -308,6 +309,7 @@ namespace QuietScreen
 
             try { Native.TimeBeginPeriod(1); } catch { }
             AppState.Load();   // 先读配置，才知道用户要不要"关掉后仍可呼出"
+            Blanker.RecoverDim();   // 上次熄屏时进程被强杀过，就把背光还回去
             if (AppState.Guard) Guard.Ensure();   // 保证"没开也能按热键叫起来"
             else Guard.Shutdown();
             ShellForm main = new ShellForm();
