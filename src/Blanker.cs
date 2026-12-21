@@ -165,10 +165,11 @@ namespace QuietScreen
                     }
                     catch { }
 
-                    if (Style == StyleOff) DimAll();
-
+                    // 不再写显示器亮度：这块屏亮度归零会直接进 DPMS 深睡，
+                    // DDC 断链以后软件叫不醒，只能人去按电源键。
+                    // 所以「熄屏」一律走纯黑遮罩，桌面照跑、远程照常操作。
                     Screen[] screens = Screen.AllScreens;
-                    bool needCover = Style != StyleOff || lit.Count < screens.Length;
+                    bool needCover = true;
                     if (needCover)
                     {
                         Image img = LoadCover();
@@ -224,40 +225,10 @@ namespace QuietScreen
                 catch (Exception ex) { Log.I("cover load: " + ex.Message); return null; }
             }
 
-            /// <summary>把每块支持 DDC 的屏背光写到 0；写不动的屏留给遮罩兜底。</summary>
+            /// <summary>写显示器亮度这条能力已经停用，留着空壳只为不改动周边代码。</summary>
             void DimAll()
             {
-                try
-                {
-                    List<Brightness.Screen> scr = Brightness.Scan();
-                    List<int> ori = new List<int>();
-                    for (int i = 0; i < scr.Count; i++)
-                    {
-                        if (!scr[i].Ok) { Log.I("dim: screen" + i + " no ddc"); continue; }
-
-                        // 恢复值：优先用当前实际亮度；当前已经是 0（上次被强杀没还原）
-                        // 就退回到用户平时的亮度基线，绝不能记 0 当原值。
-                        int restore = scr[i].Cur > 0 ? scr[i].Cur
-                                    : (AppState.BriBase > 0 ? AppState.BriBase : 60);
-                        if (scr[i].Cur > 0 && scr[i].Cur != AppState.BriBase)
-                        {
-                            AppState.BriBase = scr[i].Cur;
-                            AppState.Save();
-                        }
-
-                        if (Brightness.Set(scr[i], 0))
-                        {
-                            lit.Add(scr[i]);
-                            ori.Add(restore);
-                            Log.I("dim: screen" + i + " " + restore + " -> 0");
-                        }
-                        else Log.I("dim: screen" + i + " set 0 failed");
-                    }
-                    originals.Clear();
-                    originals.AddRange(ori);
-                    if (originals.Count > 0) WriteDimFlag(originals);
-                }
-                catch (Exception ex) { Log.I("dim: " + ex.Message); }
+                Log.I("dim: disabled");
             }
 
             void RestoreAll()
@@ -330,13 +301,6 @@ namespace QuietScreen
 
                     PollHotkey();
                     if (Volatile.Read(ref closeRequested) != 0) { CloseAll(); return; }
-
-                    // 有些显示器被系统或别的软件重置亮度，定期重申一次
-                    if (Style == StyleOff && (watchTicks % 50) == 0)
-                    {
-                        for (int i = 0; i < lit.Count; i++)
-                            if (lit[i].Cur != 0) Brightness.Set(lit[i], 0);
-                    }
 
                     if ((watchTicks % 36) == 0)
                     {
