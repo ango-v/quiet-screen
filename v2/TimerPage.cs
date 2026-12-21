@@ -233,7 +233,7 @@ namespace QuietScreen
                     new RectangleF(rAfter.X + Dpi.F(90), rAfter.Y, Dpi.F(160), rAfter.Height));
                 return;
             }
-            Skin.Seg(g, rAfterSeg, new string[] { "熄屏", "黑屏", "图屏" }, AppState.After, false);
+            Skin.TextR(g, AfterLine(), Skin.F(12f), Color.FromArgb(170, Skin.Ink3), rAfterSeg);
         }
 
         void DrawCta(Graphics g)
@@ -276,14 +276,24 @@ namespace QuietScreen
             }
         }
 
-        static string AfterLabel(bool running)
+        /// <summary>「到点后」那一行右侧的说明。</summary>
+        static string AfterLine()
         {
-            string head = running ? "到点" : "就绪 · 到点";
             switch (AppState.After)
             {
-                case 1: return head + "全屏黑 · 远程可见桌面";
-                case 2: return head + "铺遮挡图 · 远程可见桌面";
-                default: return head + "熄屏 · 远程可见桌面";
+                case 1: return "全屏黑 · 远程可见桌面";
+                case 2: return "铺遮挡图 · 远程可见桌面";
+                default: return "熄屏 · 背光归零 · 远程可见桌面";
+            }
+        }
+
+        static string AfterLabel(bool running)
+        {
+            switch (AppState.After)
+            {
+                case 1: return running ? "到点全屏黑" : "熄屏 · 远程可见桌面";
+                case 2: return running ? "到点铺图" : "熄屏 · 远程可见桌面";
+                default: return running ? "到点熄屏" : "熄屏 · 远程可见桌面";
             }
         }
 
@@ -304,7 +314,7 @@ namespace QuietScreen
             }
             else
             {
-                s = AppState.Mode == 1 ? "就绪 · 关机模式" : AfterLabel(false);
+                s = AppState.Mode == 1 ? "就绪 · 关机模式" : ("就绪 · " + AfterLabel(false));
                 dot = Skin.Ink3;
             }
 
@@ -337,13 +347,7 @@ namespace QuietScreen
 
             if (!Running && AppState.Mode == 0 && rAfterSeg.Contains(p))
             {
-                float segW = rAfterSeg.Width / 3f;
-                int k = (int)((p.X - rAfterSeg.X) / segW);
-                if (k < 0) k = 0;
-                if (k > 2) k = 2;
-                AppState.After = k;
-                AppState.Save();
-                return;
+                return;   // 「到点后」只是一行说明，不再提供选项
             }
 
             if (!Running && rCard.Contains(p))
