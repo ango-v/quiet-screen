@@ -138,6 +138,13 @@ namespace QuietScreen
             readonly bool[] kPrev = new bool[256];
             readonly bool[] kCur = new bool[256];
 
+            // 退出通道要多，任何一条活着就退得出来
+            IntPtr llHook = IntPtr.Zero;
+            Native.LowLevelProc llProc;
+            int escCount;
+            DateTime escStamp = DateTime.MinValue;
+            int rbtnTicks;
+
             public Session(int style, string coverPath)
             {
                 this.Style = style;
@@ -164,6 +171,7 @@ namespace QuietScreen
                         Log.I("blank: hotkey reg=" + (hotkeyOk ? label : "none") + " err=" + Marshal.GetLastWin32Error());
                     }
                     catch { }
+                    InstallHook();
 
                     // 不再写显示器亮度：这块屏亮度归零会直接进 DPMS 深睡，
                     // DDC 断链以后软件叫不醒，只能人去按电源键。
@@ -211,6 +219,8 @@ namespace QuietScreen
                 finally
                 {
                     Alive = false;
+                    try { if (llHook != IntPtr.Zero) Native.UnhookWindowsHookEx(llHook); } catch { }
+                    llHook = IntPtr.Zero;
                     RestoreAll();
                     try { if (watch != null) watch.Dispose(); } catch { }
                     RaiseEnded();
@@ -284,6 +294,56 @@ namespace QuietScreen
                 Array.Copy(kCur, kPrev, 256);
             }
 
+            /// <summary>
+            /// 低级键盘钩子：不管热键有没有被别人注册走，按键都从这儿过一遍。
+            /// 这是退出最硬的一条路，轮询、钩子、右键长按、Esc 三连同时兜着。
+            /// </summary>
+            void InstallHook()
+            {
+                try
+                {
+                    llProc = HookCallback;
+                    llHook = Native.SetWindowsHookEx(13 /* WH_KEYBOARD_LL */, llProc,
+                                                     Native.GetModuleHandle(null), 0);
+                    Log.I("blank: ll hook=" + llHook + " err=" + Marshal.GetLastWin32Error());
+                }
+                catch (Exception ex) { Log.I("blank: hook err " + ex.Message); }
+            }
+
+            IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
+            {
+                try
+                {
+                    if (nCode >= 0)
+                    {
+                        int msg = wParam.ToInt32();
+                        if (msg == 0x0100 || msg == 0x0104)   // WM_KEYDOWN / WM_SYSKEYDOWN
+                        {
+                            int vk = Marshal.ReadInt32(lParam);
+                            if (vk == 0x50)                    // P
+                            {
+                                bool ctrl = (Native.GetAsyncKeyState(0x11) & 0x8000) != 0
+                                         || (Native.GetAsyncKeyState(0xA2) & 0x8000) != 0
+                                         || (Native.GetAsyncKeyState(0xA3) & 0x8000) != 0;
+                                bool alt = (Native.GetAsyncKeyState(0x12) & 0x8000) != 0
+                                        || (Native.GetAsyncKeyState(0xA4) & 0x8000) != 0
+                                        || (Native.GetAsyncKeyState(0xA5) & 0x8000) != 0;
+                                if (ctrl && alt) Dismiss("hook Ctrl+Alt+P");
+                            }
+                            else if (vk == 0x1B)               // Esc
+                            {
+                                if ((DateTime.UtcNow - escStamp).TotalSeconds > 1.5) escCount = 0;
+                                escCount++;
+                                escStamp = DateTime.UtcNow;
+                                if (escCount >= 3) { escCount = 0; Dismiss("hook Esc x3"); }
+                            }
+                        }
+                    }
+                }
+                catch { }
+                return Native.CallNextHookEx(llHook, nCode, wParam, lParam);
+            }
+
             void OnFormClosed(object sender, FormClosedEventArgs e)
             {
                 bool any = false;
@@ -300,6 +360,16 @@ namespace QuietScreen
                     watchTicks++;
 
                     PollHotkey();
+                    if (Volatile.Read(ref closeRequested) != 0) { CloseAll(); return; }
+
+                    // 人在机器前、或者远程连进来，右键按住两秒一定退得出来
+                    bool rbtn = (Native.GetAsyncKeyState(0x02) & 0x8000) != 0;
+                    if (rbtn)
+                    {
+                        rbtnTicks++;
+                        if (rbtnTicks >= 33) { rbtnTicks = 0; Dismiss("hold right button"); }
+                    }
+                    else rbtnTicks = 0;
                     if (Volatile.Read(ref closeRequested) != 0) { CloseAll(); return; }
 
                     if ((watchTicks % 36) == 0)
