@@ -83,9 +83,11 @@ namespace QuietScreen
         static extern bool UnregisterHotKey(IntPtr hWnd, int id);
         const int WM_HOTKEY = 0x0312;
         const int HK_ID = 0x5201;   // 不能撞 Blanker 的 0x5151~（退出防窥热键）
-        const uint MOD_CTRL = 0x0002, MOD_SHIFT = 0x0004, MOD_NOREPEAT = 0x4000;
-        const uint VK_OEM_3 = 0xC0;
+        const int HK_ID_P = 0x5202; // 随时进 / 出 远程防窥
+        const uint MOD_ALT = 0x0001, MOD_CTRL = 0x0002, MOD_SHIFT = 0x0004, MOD_NOREPEAT = 0x4000;
+        const uint VK_OEM_3 = 0xC0, VK_B = 0x42;
         public bool HotKeyOk;
+        public bool HotKeyPrivacyOk;
 
         // 键盘钩子兜底：Ctrl+Shift 常被输入法/系统当"切换输入语言"先吃掉，
         // RegisterHotKey 明明注册成功，按下却不来消息。钩子能先拿到按键。
@@ -289,6 +291,9 @@ namespace QuietScreen
             try { HotKeyOk = RegisterHotKey(Handle, HK_ID, MOD_CTRL | MOD_SHIFT | MOD_NOREPEAT, VK_OEM_3); }
             catch { HotKeyOk = false; }
             Log.I("hotkey Ctrl+Shift+~ registered=" + HotKeyOk + (HotKeyOk ? "" : " (守护占着，走键盘钩子)"));
+            try { HotKeyPrivacyOk = RegisterHotKey(Handle, HK_ID_P, MOD_CTRL | MOD_ALT | MOD_NOREPEAT, VK_B); }
+            catch { HotKeyPrivacyOk = false; }
+            Log.I("hotkey Ctrl+Alt+B registered=" + HotKeyPrivacyOk);
             InstallHook();
         }
         // ---------- 自定义背景 ----------
@@ -498,10 +503,24 @@ namespace QuietScreen
             try { if (hookHandle != IntPtr.Zero) { UnhookWindowsHookEx(hookHandle); hookHandle = IntPtr.Zero; } } catch { }
             try { if (HotKeyOk) { UnregisterHotKey(Handle, HK_ID); HotKeyOk = false; } }
             catch { }
+            try { if (HotKeyPrivacyOk) { UnregisterHotKey(Handle, HK_ID_P); HotKeyPrivacyOk = false; } }
+            catch { }
             try { if (tray != null) { tray.Visible = false; tray.Dispose(); tray = null; } }
             catch { }
             try { Blanker.Stop(); } catch { }
             base.OnFormClosing(e);
+        }
+
+        /// <summary>随时进出「远程防窥」：本机全黑、遮罩不进屏幕采集，远程端照常看和操作。</summary>
+        public void TogglePrivacy()
+        {
+            try
+            {
+                if (Blanker.Privacy) { Blanker.Stop(); return; }
+                Power.HoldDisplay(true);
+                Blanker.Start(false, true);
+            }
+            catch (Exception ex) { Log.I("toggle privacy: " + ex.Message); }
         }
 
         void BuildTray()
@@ -520,6 +539,8 @@ namespace QuietScreen
                     TimerPage t = Pages[0] as TimerPage;
                     if (t != null) t.ToggleRun();
                 });
+                m.Items.Add(new ToolStripSeparator());
+                m.Items.Add("远程防窥（本机黑屏 · 远程可操作）  Ctrl+Alt+B", null, delegate { TogglePrivacy(); });
                 m.Items.Add(new ToolStripSeparator());
                 m.Items.Add("取消计划关机", null, delegate
                 {
@@ -999,7 +1020,11 @@ namespace QuietScreen
                 return;
             }
 
-            // 无边框窗口自己接管缩放：靠边 5px / 四角 9px 交给系统做 resize，
+            if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == HK_ID_P)   // Ctrl + Alt + B 随时进 / 出防窥
+            {
+                TogglePrivacy();
+                return;
+            }
             // 系统会顺手给 sizewe / sizenwse 光标，比自己写一套靠谱。
             if (m.Msg == 0x0084)   // WM_NCHITTEST
             {
