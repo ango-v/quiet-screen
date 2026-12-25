@@ -530,14 +530,13 @@ namespace QuietScreen
             base.OnFormClosing(e);
         }
 
-        /// <summary>随时进出息屏：本机屏熄掉，桌面照常跑，远程端照常看和操作。</summary>
+        /// <summary>随时进出息屏：请系统关闭显示器，任何键鼠输入即亮。</summary>
         public void TogglePrivacy()
         {
             try
             {
                 if (Blanker.Active) { Blanker.Stop(); return; }
-                Power.HoldDisplay(true);
-                Hide();   // 主界面不能留在屏幕上，否则它就是那块「盖在上面的色块」
+                Hide();   // 主界面不能留在屏幕上
                 Blanker.Start(AppState.After, AppState.BgImage);
             }
             catch (Exception ex) { Log.I("toggle privacy: " + ex.Message); }

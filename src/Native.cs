@@ -225,5 +225,43 @@ namespace QuietScreen
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
         public static extern IntPtr GetModuleHandle(string name);
+
+        // ---- 系统级关闭显示器 ----
+        // 走 Windows 自己的「显示器空闲关闭」同一条路：只请系统把显示器关掉，
+        // 背光真正熄灭；任何键鼠输入立刻点亮。不碰显示器任何硬件通道，也不改亮度。
+        public const int WM_SYSCOMMAND = 0x0112;
+        public const int SC_MONITORPOWER = 0xF170;
+        public const int WM_POWERBROADCAST = 0x0218;
+        public const int PBT_POWERSETTINGCHANGE = 0x8013;
+
+        public static readonly Guid GUID_CONSOLE_DISPLAY_STATE = new Guid("6fe69556-704a-47a0-8f24-c28d936fda47");
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern IntPtr RegisterPowerSettingNotification(IntPtr hRecipient, ref Guid PowerSettingGuid, int Flags);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool UnregisterPowerSettingNotification(IntPtr handle);
+
+        /// <summary>请系统关闭显示器（与显示器空闲超时自动关闭是同一个机制）。</summary>
+        public static bool MonitorOff(IntPtr hwnd)
+        {
+            try { SendMessage(hwnd, WM_SYSCOMMAND, (IntPtr)SC_MONITORPOWER, (IntPtr)2); return true; }
+            catch { return false; }
+        }
+
+        /// <summary>解析 WM_POWERBROADCAST 里的显示器开关状态：0 = 已关，1 = 亮着，-1 = 不是显示器通知。</summary>
+        public static int ReadDisplayState(IntPtr lParam)
+        {
+            try
+            {
+                if (lParam == IntPtr.Zero) return -1;
+                Guid g = (Guid)Marshal.PtrToStructure(lParam, typeof(Guid));
+                if (g != GUID_CONSOLE_DISPLAY_STATE) return -1;
+                uint len = (uint)Marshal.ReadInt32(lParam, 16);
+                if (len < 1) return -1;
+                return Marshal.ReadByte(lParam, 20);
+            }
+            catch { return -1; }
+        }
     }
 }

@@ -16,14 +16,14 @@ namespace QuietScreen
     /// 3) 不使用任何全局输入钩子 —— 钩子超时会拖死整个系统的输入队列。
     ///
     /// 三种形态：
+    ///   熄屏 —— 请系统关闭显示器（和显示器空闲自动关闭同一套机制），背光真正熄灭，
+    ///           任何键鼠输入立刻亮屏；系统没关掉就退到纯黑遮罩兜底。
     ///   黑屏 —— 全屏纯 #000 遮罩，遮罩不进屏幕捕获，远程端看到的是真实桌面；
-    ///   熄屏 —— 把物理屏背光写到 0（DDC/CI），桌面照常渲染，远程端照常可看可操作。
-    ///           不支持 DDC 的屏用纯黑遮罩兜底。这是「关掉显示屏」而不是「盖一层黑」。
     ///   图屏 —— 遮罩上铺一张自定义图（读配置里的背景图），其余同黑屏。
     /// </summary>
     static class Blanker
     {
-        public const int StyleOff = 0;     // 熄屏：把物理屏背光写到 0
+        public const int StyleOff = 0;     // 熄屏：请系统关闭显示器
         public const int StyleBlack = 1;   // 全屏纯黑遮罩
         public const int StyleCover = 2;   // 遮罩上铺自定义图
 
@@ -145,6 +145,14 @@ namespace QuietScreen
             DateTime escStamp = DateTime.MinValue;
             int rbtnTicks;
 
+            // 熄屏（系统级关屏）状态
+            bool overlayShown;
+            bool monitorOffSent;
+            DateTime monitorOffAt = DateTime.MinValue;
+            bool displayWentOff;            // 收到过「显示器已关」的回报
+            IntPtr powerNotify = IntPtr.Zero;
+            System.Windows.Forms.Timer offTimer;
+
             public Session(int style, string coverPath)
             {
                 this.Style = style;
@@ -173,21 +181,35 @@ namespace QuietScreen
                     catch { }
                     InstallHook();
 
-                    // 不再写显示器亮度：这块屏亮度归零会直接进 DPMS 深睡，
+                    // 不再写显示器亮度：那块屏亮度归零会直接进 DPMS 深睡，
                     // DDC 断链以后软件叫不醒，只能人去按电源键。
-                    // 所以「熄屏」一律走纯黑遮罩，桌面照跑、远程照常操作。
-                    Screen[] screens = Screen.AllScreens;
-                    bool needCover = true;
-                    if (needCover)
+                    // 熄屏 = 请系统关闭显示器（和显示器空闲自动关闭是同一套机制），
+                    // 背光真正熄灭；任何键鼠输入立刻亮屏。
+                    if (Style == StyleOff)
                     {
-                        Image img = LoadCover();
-                        for (int i = 0; i < screens.Length; i++)
+                        try
                         {
-                            OverlayForm f = new OverlayForm(this, screens[i].Bounds, img);
-                            f.FormClosed += OnFormClosed;
-                            forms.Add(f);
+                            Guid g = Native.GUID_CONSOLE_DISPLAY_STATE;
+                            powerNotify = Native.RegisterPowerSettingNotification(sink.Handle, ref g, 0);
+                            Log.I("blank: display notify=" + powerNotify);
                         }
-                        for (int i = 0; i < forms.Count; i++) forms[i].Show();
+                        catch (Exception ex) { Log.I("blank: display notify err " + ex.Message); }
+
+                        // 稍等一下再关：让主界面隐藏、窗口让位先落地，免得刚关又被打扰
+                        offTimer = new System.Windows.Forms.Timer();
+                        offTimer.Interval = 350;
+                        offTimer.Tick += delegate
+                        {
+                            offTimer.Stop();
+                            monitorOffAt = DateTime.UtcNow;
+                            monitorOffSent = Native.MonitorOff(sink.Handle);
+                            Log.I("blank: monitor off sent=" + monitorOffSent);
+                        };
+                        offTimer.Start();
+                    }
+                    else
+                    {
+                        ShowOverlay();
                     }
 
                     started = DateTime.UtcNow;
@@ -221,6 +243,9 @@ namespace QuietScreen
                     Alive = false;
                     try { if (llHook != IntPtr.Zero) Native.UnhookWindowsHookEx(llHook); } catch { }
                     llHook = IntPtr.Zero;
+                    try { if (powerNotify != IntPtr.Zero) Native.UnregisterPowerSettingNotification(powerNotify); } catch { }
+                    powerNotify = IntPtr.Zero;
+                    try { if (offTimer != null) { offTimer.Stop(); offTimer.Dispose(); offTimer = null; } } catch { }
                     RestoreAll();
                     try { if (watch != null) watch.Dispose(); } catch { }
                     RaiseEnded();
@@ -233,6 +258,37 @@ namespace QuietScreen
                 if (string.IsNullOrEmpty(coverPath)) return null;
                 try { return Image.FromFile(coverPath); }
                 catch (Exception ex) { Log.I("cover load: " + ex.Message); return null; }
+            }
+
+            /// <summary>铺全屏纯黑遮罩（黑屏 / 图屏；熄屏关不掉显示器时的兜底）。</summary>
+            void ShowOverlay()
+            {
+                if (overlayShown) return;
+                overlayShown = true;
+                Screen[] screens = Screen.AllScreens;
+                Image img = LoadCover();
+                for (int i = 0; i < screens.Length; i++)
+                {
+                    OverlayForm f = new OverlayForm(this, screens[i].Bounds, img);
+                    f.FormClosed += OnFormClosed;
+                    forms.Add(f);
+                }
+                for (int i = 0; i < forms.Count; i++) forms[i].Show();
+            }
+
+            /// <summary>系统报告的显示器开关状态：0 = 已关，1 = 亮着。</summary>
+            internal void OnDisplayState(int state)
+            {
+                if (state == 0)
+                {
+                    if (!displayWentOff) Log.I("blank: display off confirmed");
+                    displayWentOff = true;
+                }
+                else if (state == 1)
+                {
+                    // 注册时系统会先报一次当前状态（亮着），那不算唤醒；只有「关过之后再亮」才算
+                    if (displayWentOff && !overlayShown) Dismiss("display on");
+                }
             }
 
             /// <summary>写显示器亮度这条能力已经停用，留着空壳只为不改动周边代码。</summary>
@@ -362,6 +418,15 @@ namespace QuietScreen
                     PollHotkey();
                     if (Volatile.Read(ref closeRequested) != 0) { CloseAll(); return; }
 
+                    // 请系统关屏后 3 秒还没收到「显示器已关」的回报：改用全屏纯黑兜底，
+                    // 别让桌面上真东西露在外面。
+                    if (Style == StyleOff && !overlayShown && monitorOffSent && !displayWentOff
+                        && (DateTime.UtcNow - monitorOffAt).TotalSeconds > 3.0)
+                    {
+                        Log.I("blank: monitor off not confirmed -> overlay");
+                        ShowOverlay();
+                    }
+
                     // 人在机器前、或者远程连进来，右键按住两秒一定退得出来
                     bool rbtn = (Native.GetAsyncKeyState(0x02) & 0x8000) != 0;
                     if (rbtn)
@@ -462,6 +527,11 @@ namespace QuietScreen
                 {
                     session.Dismiss("hotkey");
                     return;
+                }
+                if (m.Msg == Native.WM_POWERBROADCAST && m.WParam.ToInt32() == Native.PBT_POWERSETTINGCHANGE)
+                {
+                    int st = Native.ReadDisplayState(m.LParam);
+                    if (st >= 0) session.OnDisplayState(st);
                 }
                 base.WndProc(ref m);
             }

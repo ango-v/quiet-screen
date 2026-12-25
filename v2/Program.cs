@@ -92,12 +92,10 @@ namespace QuietScreen
             if (privacySec > 0)
             {
                 Log.I("selftest: off " + privacySec + "s");
-                Power.HoldDisplay(true);
                 Blanker.Start(Blanker.StyleOff);
                 Thread.Sleep(privacySec * 1000);
                 Blanker.Stop();
                 Thread.Sleep(900);
-                Power.HoldDisplay(false);
                 return;
             }
 
