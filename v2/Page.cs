@@ -19,6 +19,8 @@ namespace QuietScreen
 
         public virtual void OnTick() { }
         public virtual void OnDown(PointF p) { }
+        /// <summary>右键。返回 true 表示这一页自己处理了（比如弹进程菜单），窗口就不再弹默认的复制菜单。</summary>
+        public virtual bool OnRight(PointF p) { return false; }
         public virtual void OnMove(PointF p) { }
         public virtual void OnUp(PointF p) { }
         public virtual void OnWheel(int delta, PointF p) { }
@@ -282,6 +284,11 @@ namespace QuietScreen
                     g.DrawLine(p, 12f, 8.4f, 7.4f, 13f);
                     g.DrawLine(p, 12f, 8.4f, 16.6f, 13f);
                     g.DrawLine(p, 4.6f, 4.4f, 19.4f, 4.4f);
+                    break;
+                case "gauge":
+                    // 仪表盘：开口朝下的表盘弧 + 指向右上的指针
+                    g.DrawArc(p, 3.4f, 3.4f, 17.2f, 17.2f, 135f, 270f);
+                    g.DrawLine(p, 12f, 12f, 18.2f, 6.0f);
                     break;
                 default:
                     g.DrawEllipse(p, 4f, 4f, 16f, 16f);

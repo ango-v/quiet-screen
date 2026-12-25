@@ -681,6 +681,16 @@ namespace QuietScreen
         public static string ScreenDesc = "";
         public static bool HwReady;
 
+        // ---------- 性能页 ----------
+        public static int CpuMHz;                                   // CPU 当前频率（MHz）
+        public static readonly List<string> GpuVram = new List<string>();   // 与 HwGpus 对齐的显存描述
+        public static readonly List<DiskPerf> Disks = new List<DiskPerf>(); // 每块物理磁盘活动率
+        public static readonly List<NicPerf> Nics = new List<NicPerf>();    // 每个网卡收发速率
+        public static bool PerfActive;                              // 停在性能页才跑 WMI 采集
+
+        public class DiskPerf { public string Name; public float Active; public double ReadBps, WriteBps; }
+        public class NicPerf { public string Name; public double SendBps, RecvBps; }
+
         // 设备页「本机硬件」用的明细（后台线程采集完整体替换引用，UI 只读）
         public static List<string[]> HwScreens = new List<string[]>();
         public static List<string[]> HwDisks = new List<string[]>();
@@ -696,6 +706,8 @@ namespace QuietScreen
                 {
                     CpuName = Wmi1("Win32_Processor", "Name");
                     GpuName = Wmi1("Win32_VideoController", "Name");
+                    try { CpuMHz = int.Parse(Wmi1("Win32_Processor", "CurrentClockSpeed")); }
+                    catch { try { CpuMHz = int.Parse(Wmi1("Win32_Processor", "MaxClockSpeed")); } catch { } }
 
                     string cap = "", speed = "", slots = "";
                     try
@@ -998,14 +1010,17 @@ namespace QuietScreen
                 HwDisks = disks;
 
                 List<string> gpus = new List<string>();
+                List<string> vrams = new List<string>();
                 try
                 {
                     using (ManagementObjectSearcher se = new ManagementObjectSearcher(
-                        "SELECT Name FROM Win32_VideoController"))
+                        "SELECT Name,AdapterRAM FROM Win32_VideoController"))
                     {
                         foreach (ManagementObject mo in se.Get())
                         {
                             string nm = Convert.ToString(mo["Name"]);
+                            ulong ram = 0;
+                            try { ram = Convert.ToUInt64(mo["AdapterRAM"]); } catch { }
                             mo.Dispose();
                             if (string.IsNullOrEmpty(nm)) continue;
                             nm = nm.Trim();
@@ -1014,12 +1029,22 @@ namespace QuietScreen
                             if (nm.IndexOf("Remote", StringComparison.OrdinalIgnoreCase) >= 0) continue;
                             if (nm.IndexOf("Basic Display", StringComparison.OrdinalIgnoreCase) >= 0) continue;
                             if (nm.IndexOf("Indirect", StringComparison.OrdinalIgnoreCase) >= 0) continue;
-                            if (!gpus.Contains(nm)) gpus.Add(nm);
+                            if (!gpus.Contains(nm))
+                            {
+                                gpus.Add(nm);
+                                // AdapterRAM 是 32 位字段，≥4GB 会封顶失真，改用注册表 QWORD
+                                string vr = (ram > 0 && ram < 3900000000UL)
+                                    ? (ram / 1073741824.0).ToString("0.#") + " GB"
+                                    : GpuVramFromRegistry(nm);
+                                vrams.Add(vr);
+                            }
                         }
                     }
                 }
                 catch { }
                 HwGpus = gpus;
+                GpuVram.Clear();
+                GpuVram.AddRange(vrams);
 
                 HwKeyboards = ReadInputDevices("Keyboard", 2);
                 HwMice = ReadInputDevices("Mouse", 2);
@@ -1027,6 +1052,36 @@ namespace QuietScreen
                       + " kb=" + HwKeyboards + " mouse=" + HwMice);
             }
             catch (Exception ex) { Log.I("hw detail: " + ex.Message); }
+        }
+
+        /// <summary>显存超过 4GB 时 AdapterRAM 会失真，改从显卡类注册表读 QWORD 真实值。</summary>
+        static string GpuVramFromRegistry(string gpuName)
+        {
+            try
+            {
+                const string baseKey = "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}";
+                using (Microsoft.Win32.RegistryKey root = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(baseKey))
+                {
+                    if (root == null) return "";
+                    foreach (string sub in root.GetSubKeyNames())
+                    {
+                        if (sub.Length != 4 || !char.IsDigit(sub[0])) continue;
+                        using (Microsoft.Win32.RegistryKey k = root.OpenSubKey(sub))
+                        {
+                            if (k == null) continue;
+                            string desc = Convert.ToString(k.GetValue("DriverDesc"));
+                            object mem = k.GetValue("HardwareInformation.qwMemorySize");
+                            if (desc == null || mem == null) continue;
+                            if (desc.IndexOf(gpuName, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                            ulong bytes;
+                            try { bytes = Convert.ToUInt64(mem); } catch { continue; }
+                            if (bytes > 0) return (bytes / 1073741824.0).ToString("0") + " GB";
+                        }
+                    }
+                }
+            }
+            catch { }
+            return "";
         }
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -1078,6 +1133,83 @@ namespace QuietScreen
             if (bps >= 1048576) return "MB/s";
             if (bps >= 1024) return "KB/s";
             return "B/s";
+        }
+
+        // ---------- 性能页实时采集（WMI，后台线程 1 秒一拍） ----------
+        public static void StartPerfLoop()
+        {
+            Thread t = new Thread(delegate()
+            {
+                while (true)
+                {
+                    try
+                    {
+                        if (PerfActive)
+                        {
+                            TickPerfDisk();
+                            TickPerfNic();
+                        }
+                    }
+                    catch { }
+                    Thread.Sleep(500);
+                }
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        static void TickPerfDisk()
+        {
+            try
+            {
+                List<DiskPerf> list = new List<DiskPerf>();
+                using (ManagementObjectSearcher se = new ManagementObjectSearcher(
+                    "SELECT Name,PercentDiskTime,DiskReadBytesPersec,DiskWriteBytesPersec " +
+                    "FROM Win32_PerfFormattedData_PerfDisk_PhysicalDisk"))
+                {
+                    foreach (ManagementObject mo in se.Get())
+                    {
+                        DiskPerf d = new DiskPerf();
+                        d.Name = Convert.ToString(mo["Name"]);
+                        try { d.Active = Convert.ToSingle(mo["PercentDiskTime"]); } catch { }
+                        try { d.ReadBps = Convert.ToDouble(mo["DiskReadBytesPersec"]); } catch { }
+                        try { d.WriteBps = Convert.ToDouble(mo["DiskWriteBytesPersec"]); } catch { }
+                        mo.Dispose();
+                        if (string.IsNullOrEmpty(d.Name)) continue;
+                        if (d.Name.IndexOf("_Total", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                        if (d.Active < 0) d.Active = 0;
+                        if (d.Active > 100) d.Active = 100;
+                        list.Add(d);
+                    }
+                }
+                lock (Disks) { Disks.Clear(); Disks.AddRange(list); }
+            }
+            catch { }
+        }
+
+        static void TickPerfNic()
+        {
+            try
+            {
+                List<NicPerf> list = new List<NicPerf>();
+                using (ManagementObjectSearcher se = new ManagementObjectSearcher(
+                    "SELECT Name,BytesSentPersec,BytesReceivedPersec " +
+                    "FROM Win32_PerfFormattedData_Tcpip_NetworkInterface"))
+                {
+                    foreach (ManagementObject mo in se.Get())
+                    {
+                        NicPerf n = new NicPerf();
+                        n.Name = Convert.ToString(mo["Name"]);
+                        try { n.SendBps = Convert.ToDouble(mo["BytesSentPersec"]); } catch { }
+                        try { n.RecvBps = Convert.ToDouble(mo["BytesReceivedPersec"]); } catch { }
+                        mo.Dispose();
+                        if (string.IsNullOrEmpty(n.Name)) continue;
+                        list.Add(n);
+                    }
+                }
+                lock (Nics) { Nics.Clear(); Nics.AddRange(list); }
+            }
+            catch { }
         }
     }
 }

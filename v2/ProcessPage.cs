@@ -204,5 +204,136 @@ namespace QuietScreen
             Scroll -= delta * 0.5f;
             ClampScroll();
         }
+
+        // ---------------- 单行右键：系统原生菜单 ----------------
+        const uint MF_STRING = 0x00000000;
+        const uint MF_SEPARATOR = 0x00000800;
+        const uint MF_GRAYED = 0x00000001;
+        const uint TPM_RIGHTBUTTON = 0x0002;
+        const uint TPM_NONOTIFY = 0x0080;
+        const uint TPM_RETURNCMD = 0x0100;
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr CreatePopupMenu();
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, EntryPoint = "AppendMenuW")]
+        static extern bool AppendMenu(IntPtr hMenu, uint uFlags, IntPtr uIDNewItem, string lpNewItem);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern int TrackPopupMenu(IntPtr hMenu, uint uFlags, int x, int y, int nReserved, IntPtr hWnd, IntPtr prcRect);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool DestroyMenu(IntPtr hMenu);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        struct SHELLEXECUTEINFO
+        {
+            public int cbSize; public uint fMask; public IntPtr hwnd;
+            public string lpVerb; public string lpFile; public string lpParameters; public string lpDirectory;
+            public int nShow; public IntPtr hInstApp; public IntPtr lpIDList;
+            public string lpClass; public IntPtr hkeyClass; public uint dwHotKey;
+            public IntPtr hIcon; public IntPtr hProcess;
+        }
+        [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern bool ShellExecuteExW(ref SHELLEXECUTEINFO info);
+
+        // 这两条是 uxtheme 的未公开序号：让本进程弹出来的菜单用深色主题。
+        // 系统明明是深色，原生菜单却还是白的，只有显式要求才会跟着变。
+        [System.Runtime.InteropServices.DllImport("uxtheme.dll", EntryPoint = "#135")]
+        static extern int SetPreferredAppMode(int mode);
+        [System.Runtime.InteropServices.DllImport("uxtheme.dll", EntryPoint = "#136")]
+        static extern void FlushMenuThemes();
+
+        public override bool OnRight(PointF p)
+        {
+            if (!rList.Contains(p)) return false;
+
+            float rowH = Dpi.F(32);
+            int idx = (int)((p.Y + Scroll - rList.Y - Dpi.F(6)) / rowH);
+            List<Probe.ProcRow> rows = Rows();
+            if (idx < 0 || idx >= rows.Count) return false;
+
+            selected = idx;
+            ShowProcMenu(rows[idx]);
+            return true;
+        }
+
+        void ShowProcMenu(Probe.ProcRow row)
+        {
+            IntPtr menu = IntPtr.Zero;
+            IntPtr hwnd = Host == null ? IntPtr.Zero : Host.Handle;
+            try
+            {
+                bool hasPath = !string.IsNullOrEmpty(row.Path);
+                menu = CreatePopupMenu();
+                AppendMenu(menu, MF_STRING, (IntPtr)1, "结束任务(&E)");
+                AppendMenu(menu, MF_SEPARATOR, IntPtr.Zero, null);
+                AppendMenu(menu, hasPath ? MF_STRING : MF_STRING | MF_GRAYED, (IntPtr)2, "打开文件位置(&L)");
+                AppendMenu(menu, MF_STRING, (IntPtr)3, "复制名称(&C)");
+                AppendMenu(menu, MF_STRING, (IntPtr)4, "复制 PID(&P)");
+                AppendMenu(menu, hasPath ? MF_STRING : MF_STRING | MF_GRAYED, (IntPtr)5, "复制路径(&A)");
+                AppendMenu(menu, MF_SEPARATOR, IntPtr.Zero, null);
+                AppendMenu(menu, hasPath ? MF_STRING : MF_STRING | MF_GRAYED, (IntPtr)6, "查看属性(&R)");
+
+                SetForegroundWindow(hwnd);
+                Point pt = Cursor.Position;
+                int prevMode = 1;
+                try { prevMode = SetPreferredAppMode(2); FlushMenuThemes(); } catch { }
+                int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+                                         pt.X, pt.Y, 0, hwnd, IntPtr.Zero);
+                try { SetPreferredAppMode(prevMode <= 0 ? 1 : prevMode); FlushMenuThemes(); } catch { }
+                SendMessage(hwnd, 0x0000, IntPtr.Zero, IntPtr.Zero);
+                DestroyMenu(menu);
+                menu = IntPtr.Zero;
+
+                switch (cmd)
+                {
+                    case 1:
+                        {
+                            bool ok = Probe.Kill(row.Pid);
+                            toast = ok ? "已结束 " + row.Name : "结束失败 · 需要管理员权限";
+                            toastStamp = DateTime.Now;
+                            if (ok) selected = -1;
+                        }
+                        break;
+                    case 2:
+                        try { System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + row.Path + "\""); }
+                        catch (Exception ex) { Log.I("reveal: " + ex.Message); }
+                        break;
+                    case 3:
+                        TryCopy(row.Name);
+                        break;
+                    case 4:
+                        TryCopy(row.Pid.ToString());
+                        break;
+                    case 5:
+                        TryCopy(row.Path);
+                        break;
+                    case 6:
+                        try
+                        {
+                            SHELLEXECUTEINFO si = new SHELLEXECUTEINFO();
+                            si.cbSize = System.Runtime.InteropServices.Marshal.SizeOf(typeof(SHELLEXECUTEINFO));
+                            si.fMask = 0x0000000C;      // SEE_MASK_INVOKEIDLIST
+                            si.hwnd = hwnd;
+                            si.lpVerb = "properties";
+                            si.lpFile = row.Path;
+                            si.nShow = 1;
+                            ShellExecuteExW(ref si);
+                        }
+                        catch (Exception ex) { Log.I("props: " + ex.Message); }
+                        break;
+                }
+            }
+            catch (Exception ex)
+            {
+                if (menu != IntPtr.Zero) { try { DestroyMenu(menu); } catch { } }
+                Log.I("proc menu: " + ex.Message);
+            }
+        }
+
+        void TryCopy(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return;
+            try { Clipboard.SetText(s); toast = "已复制"; toastStamp = DateTime.Now; }
+            catch (Exception ex) { Log.I("clip: " + ex.Message); }
+        }
     }
 }

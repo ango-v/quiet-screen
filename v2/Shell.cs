@@ -16,7 +16,7 @@ namespace QuietScreen
         public const float WWide = 900, HWide = 620;
         public const float RailW = 64;
 
-        internal Page[] Pages = new Page[5];
+        internal Page[] Pages = new Page[6];
         public int Cur;
         public bool Expanded;
         public float NightAnim;
@@ -59,7 +59,7 @@ namespace QuietScreen
         // 布局结果
         public RectangleF Rail, Main, Head, View;
         RectangleF rBrand, rSide, rTheme, rMin, rClose;
-        readonly RectangleF[] rNav = new RectangleF[5];
+        readonly RectangleF[] rNav = new RectangleF[6];
 
         // 交互
         Point lastPt;
@@ -153,7 +153,7 @@ namespace QuietScreen
             catch (Exception ex) { Log.I("kbdhook err " + ex.Message); }
         }
         float hoverSide, hoverTheme, hoverMin, hoverClose;
-        float[] hoverNav = new float[5];
+        float[] hoverNav = new float[6];
         bool pressedNav;
 
         Timer uiTimer, slowTimer, resizeTimer;
@@ -198,7 +198,7 @@ namespace QuietScreen
             expandT = Expanded ? 1f : 0f;
             LoadBg();
 
-            Pages[0] = new TimerPage();            Pages[1] = new MonitorPage();            Pages[2] = new ProcessPage();            Pages[3] = new DevicePage();            Pages[4] = new SettingsPage();            for (int i = 0; i < Pages.Length; i++) Pages[i].Host = this;
+            Pages[0] = new TimerPage();            Pages[1] = new MonitorPage();            Pages[2] = new ProcessPage();            Pages[3] = new DevicePage();            Pages[4] = new SettingsPage();            Pages[5] = new PerfPage();            for (int i = 0; i < Pages.Length; i++) Pages[i].Host = this;
 
             // 窗口本身就是一块固定大小的画布（宽版尺寸），可见区由 Region 从中间裁出来。
             // 这样展开/收起全程不换窗口尺寸，合成器拿不到中间态，也就没有那一闪。
@@ -223,6 +223,7 @@ namespace QuietScreen
 
             Probe.ReadNetInfo();
             Probe.ReadHardwareAsync();
+            Probe.StartPerfLoop();
 
             // 息屏结束（到点、热键、会话被锁）把主界面还回来，别让程序留在隐形状态
             Blanker.Ended += delegate
@@ -461,7 +462,8 @@ namespace QuietScreen
                 if (ShotMode >= 0) { AppState.Mode = ShotMode; }
                 if (ShotTheme >= 0) { Skin.SetNight(ShotTheme == 1); NightAnim = Skin.Night; }
                 if (!string.IsNullOrEmpty(ShotSkin)) { Skin.SetSkin(ShotSkin); AppState.Skin = Skin.Name; }
-                if (ShotPath.IndexOf("process") >= 0) Cur = 2;
+                if (ShotPath.IndexOf("perf") >= 0) { Cur = 5; Probe.PerfActive = true; }
+                else if (ShotPath.IndexOf("process") >= 0) Cur = 2;
                 else if (ShotPath.IndexOf("device") >= 0) Cur = 3;
                 else if (ShotPath.IndexOf("settings") >= 0) Cur = 4;
                 else if (ShotPath.IndexOf("monitor") >= 0) Cur = 1;
@@ -549,40 +551,97 @@ namespace QuietScreen
                 tray.Icon = IconFactory.Render(32) != null ? Icon.FromHandle(IconFactory.Render(32).GetHicon()) : SystemIcons.Application;
                 tray.Text = "静屏 · 定时熄屏 / 定时关机";
                 tray.Visible = false;
-                ContextMenuStrip m = new ContextMenuStrip();
-                m.Items.Add("打开静屏", null, delegate { ShowUp(); });
-                m.Items.Add("开始 / 取消 倒计时", null, delegate
+                tray.ContextMenuStrip = null;
+                tray.MouseUp += delegate(object s2, MouseEventArgs e2)
                 {
-                    ShowUp();
-                    TimerPage t = Pages[0] as TimerPage;
-                    if (t != null) t.ToggleRun();
-                });
-                m.Items.Add(new ToolStripSeparator());
-                m.Items.Add("立即息屏  Ctrl+Alt+B", null, delegate { TogglePrivacy(); });
-                m.Items.Add(new ToolStripSeparator());
-                m.Items.Add("取消计划关机", null, delegate
-                {
-                    try
-                    {
-                        Process p = new Process();
-                        p.StartInfo.FileName = "shutdown.exe";
-                        p.StartInfo.Arguments = "/a";
-                        p.StartInfo.UseShellExecute = false;
-                        p.StartInfo.CreateNoWindow = true;
-                        p.Start();
-                        shutdownPending = false;
-                    }
-                    catch { }
-                });
-                m.Items.Add(new ToolStripSeparator());
-                m.Items.Add("退出", null, delegate
-                {
-                    Close();
-                });
-                tray.ContextMenuStrip = m;
+                    if (e2.Button == MouseButtons.Right) ShowTrayMenu();
+                };
                 tray.DoubleClick += delegate { ShowUp(); };
             }
             catch (Exception ex) { Log.I("tray: " + ex.Message); }
+        }
+
+        // ---------------- 托盘右键：走系统原生菜单 ----------------
+        // 自己画的 ContextMenuStrip 在 Win11 上是老式方角浅色块，和任务管理器右键菜单不是一个东西。
+        // 交给 TrackPopupMenu，样式、圆角、深浅色、快捷键分栏全部由系统负责。
+        const uint MF_STRING = 0x00000000;
+        const uint MF_SEPARATOR = 0x00000800;
+        const uint MF_GRAYED = 0x00000001;
+        const uint TPM_RIGHTBUTTON = 0x0002;
+        const uint TPM_NONOTIFY = 0x0080;
+        const uint TPM_RETURNCMD = 0x0100;
+        const uint TPM_LEFTALIGN = 0x0000;
+
+        [DllImport("user32.dll")] static extern IntPtr CreatePopupMenu();
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "AppendMenuW")]
+        static extern bool AppendMenu(IntPtr hMenu, uint uFlags, IntPtr uIDNewItem, string lpNewItem);
+        [DllImport("user32.dll")] static extern int TrackPopupMenu(IntPtr hMenu, uint uFlags, int x, int y, int nReserved, IntPtr hWnd, IntPtr prcRect);
+        [DllImport("user32.dll")] static extern bool DestroyMenu(IntPtr hMenu);
+        [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+        [DllImport("uxtheme.dll", EntryPoint = "#135")] static extern int SetPreferredAppMode(int mode);
+        [DllImport("uxtheme.dll", EntryPoint = "#136")] static extern void FlushMenuThemes();
+
+        void ShowTrayMenu()
+        {
+            IntPtr menu = IntPtr.Zero;
+            try
+            {
+                bool running = false;
+                TimerPage tp = Pages[0] as TimerPage;
+                if (tp != null) running = tp.Running;
+
+                menu = CreatePopupMenu();
+                AppendMenu(menu, MF_STRING, (IntPtr)1, "打开静屏(&O)");
+                AppendMenu(menu, MF_STRING, (IntPtr)2, (running ? "取消倒计时(&S)" : "开始倒计时(&S)"));
+                AppendMenu(menu, MF_SEPARATOR, IntPtr.Zero, null);
+                AppendMenu(menu, MF_STRING, (IntPtr)4, "立即息屏(&B)\tCtrl+Alt+B");
+                AppendMenu(menu, MF_SEPARATOR, IntPtr.Zero, null);
+                AppendMenu(menu, shutdownPending ? MF_STRING : MF_STRING | MF_GRAYED, (IntPtr)6, "取消计划关机(&C)");
+                AppendMenu(menu, MF_SEPARATOR, IntPtr.Zero, null);
+                AppendMenu(menu, MF_STRING, (IntPtr)8, "退出(&X)");
+
+                // 这两句是原生菜单的标准前置：不设前台，点空白处菜单不消失
+                SetForegroundWindow(Handle);
+                Point pt = Cursor.Position;
+                int prevMode = 1;
+                try { prevMode = SetPreferredAppMode(2); FlushMenuThemes(); } catch { }
+                int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY | TPM_LEFTALIGN,
+                                         pt.X, pt.Y, 0, Handle, IntPtr.Zero);
+                try { SetPreferredAppMode(prevMode <= 0 ? 1 : prevMode); FlushMenuThemes(); } catch { }
+                SendMessage(Handle, 0x0000 /* WM_NULL */, IntPtr.Zero, IntPtr.Zero);
+                DestroyMenu(menu);
+                menu = IntPtr.Zero;
+
+                switch (cmd)
+                {
+                    case 1: ShowUp(); break;
+                    case 2:
+                        ShowUp();
+                        if (tp != null) tp.ToggleRun();
+                        break;
+                    case 4: TogglePrivacy(); break;
+                    case 6:
+                        try
+                        {
+                            Process p = new Process();
+                            p.StartInfo.FileName = "shutdown.exe";
+                            p.StartInfo.Arguments = "/a";
+                            p.StartInfo.UseShellExecute = false;
+                            p.StartInfo.CreateNoWindow = true;
+                            p.Start();
+                            shutdownPending = false;
+                        }
+                        catch { }
+                        break;
+                    case 8: Close(); break;
+                }
+            }
+            catch (Exception ex)
+            {
+                if (menu != IntPtr.Zero) { try { DestroyMenu(menu); } catch { } }
+                Log.I("tray menu: " + ex.Message);
+            }
         }
 
         /// <summary>最小化进任务栏（不是藏起来）：任务栏上照旧有按钮，点一下回来。</summary>
@@ -696,7 +755,7 @@ namespace QuietScreen
             rTheme = new RectangleF(rMin.X - Dpi.F(6) - bw, Head.Y + Dpi.F(1), bw, bw);
 
             float navY = Dpi.F(64) + Dpi.F(12);
-            for (int i = 0; i < 5; i++)
+            for (int i = 0; i < 6; i++)
             {
                 rNav[i] = new RectangleF(Dpi.F(12), navY + i * Dpi.F(48), Dpi.F(40), Dpi.F(40));
             }
@@ -821,6 +880,7 @@ namespace QuietScreen
             if (i < 0 || i >= Pages.Length) return;
             if (!Expanded && i != 0) return;
             Cur = i;
+            Probe.PerfActive = (Cur == 5);
             Pages[Cur].OnShow();
             Redraw();
         }
@@ -933,9 +993,11 @@ namespace QuietScreen
             if (expandAnim) return;
             try
             {
+                // 性能页可见才跑 WMI 后台采集（磁盘活动率 / 分网卡速率）
+                Probe.PerfActive = (Cur == 5);
                 // 网卡/磁盘速率采样每次要 20~30ms，只有"传完自动关机"和监控页真正需要；
                 // 停在别的页面时直接跳过，空闲占用从 5% 掉到 0.x%。
-                if (AppState.AutoOffOnTransfer || Cur == 1)
+                if (AppState.AutoOffOnTransfer || Cur == 1 || Cur == 5)
                 {
                     Probe.TickNet();
                     Probe.TickDisk();
@@ -1496,7 +1558,7 @@ namespace QuietScreen
             IconFactory.DrawPlate(g, brand, Skin.P1, Skin.P2);
             IconFactory.DrawGlyph(g, brand, Color.FromArgb(253, 252, 248), Color.FromArgb(232, 227, 250));
 
-            for (int i = 0; i < 5; i++)
+            for (int i = 0; i < 6; i++)
             {
                 RectangleF r = rNav[i];
                 bool on = i == Cur;
@@ -1527,7 +1589,8 @@ namespace QuietScreen
                 case 1: return "monitor";
                 case 2: return "process";
                 case 3: return "device";
-                default: return "settings";
+                case 4: return "settings";
+                default: return "gauge";
             }
         }
 
@@ -1593,7 +1656,7 @@ namespace QuietScreen
 
             if (Expanded)
             {
-                for (int i = 0; i < 5; i++)
+                for (int i = 0; i < 6; i++)
                     if (rNav[i].Contains(Lp(e.Location))) { pressedNav = true; Go(i); return; }
             }
 
@@ -1645,7 +1708,12 @@ namespace QuietScreen
 
             if (e.Button == MouseButtons.Right)
             {
-                if (View.Contains(Lp(e.Location))) ShowMenu(ContentPoint(Lp(e.Location)));
+                if (View.Contains(Lp(e.Location)))
+                {
+                    PointF cp = ContentPoint(Lp(e.Location));
+                    if (Pages[Cur].OnRight(cp)) return;
+                    ShowMenu(cp);
+                }
                 return;
             }
 
@@ -1667,7 +1735,7 @@ namespace QuietScreen
         {
             base.OnMouseLeave(e);
             hoverSide = hoverTheme = hoverMin = hoverClose = 0;
-            for (int i = 0; i < 5; i++) hoverNav[i] = 0;
+            for (int i = 0; i < 6; i++) hoverNav[i] = 0;
             Cursor = Cursors.Default;
             // 把「鼠标已离开」告诉当前页，免得卡片悬停高亮一直亮着
             Pages[Cur].OnMove(new PointF(-9999f, -9999f));
@@ -1845,7 +1913,7 @@ namespace QuietScreen
             hoverTheme = rTheme.Contains(p) ? 1 : 0;
             hoverMin = rMin.Contains(p) ? 1 : 0;
             hoverClose = rClose.Contains(p) ? 1 : 0;
-            for (int i = 0; i < 5; i++) hoverNav[i] = (Expanded && rNav[i].Contains(p)) ? 1 : 0;
+            for (int i = 0; i < 6; i++) hoverNav[i] = (Expanded && rNav[i].Contains(p)) ? 1 : 0;
         }
 
         void ToggleNight()
