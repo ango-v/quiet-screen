@@ -126,6 +126,8 @@ namespace QuietScreen
             string[] gpus = Probe.HwGpus == null ? new string[0] : Probe.HwGpus.ToArray();
             string[] vrams;
             lock (Probe.GpuVram) { vrams = Probe.GpuVram.ToArray(); }
+            float[] gpcts;
+            lock (Probe.GpuPct) { gpcts = Probe.GpuPct.ToArray(); }
             float hGpu = Dpi.F(80);
             for (int rowStart = 0; rowStart < gpus.Length; rowStart += 2)
             {
@@ -135,7 +137,8 @@ namespace QuietScreen
                 {
                     int i = rowStart + k;
                     string vram = i < vrams.Length ? vrams[i] : "";
-                    DrawGpu(g, new RectangleF(x0 + k * (cw + gap), y, cw, hGpu), i, gpus[i], vram);
+                    DrawGpu(g, new RectangleF(x0 + k * (cw + gap), y, cw, hGpu), i, gpus[i], vram,
+                        i < gpcts.Length ? gpcts[i] : -1f);
                 }
                 y += hGpu + gap;
             }
@@ -357,17 +360,36 @@ namespace QuietScreen
         }
 
         // ---------------- GPU ----------------
-        void DrawGpu(Graphics g, RectangleF r, int idx, string name, string vram)
+        void DrawGpu(Graphics g, RectangleF r, int idx, string name, string vram, float pct)
         {
             AppleCard(g, r, Dpi.F(20));
             float pad = Dpi.F(18);
             Skin.TextL(g, "GPU " + idx, Skin.F(11.5f), Skin.Ink3,
-                new RectangleF(r.X + pad, r.Y + Dpi.F(14), Dpi.F(90), Dpi.F(14)));
+                new RectangleF(r.X + pad, r.Y + Dpi.F(14), Dpi.F(90), Dpi.F(16)));
             if (vram.Length > 0)
                 Skin.TextR(g, "显存 " + vram, Skin.F(10.5f), Skin.Ink3,
                     new RectangleF(r.Right - pad - Dpi.F(140), r.Y + Dpi.F(14), Dpi.F(140), Dpi.F(15)));
-            Skin.TextL(g, Fit(g, name, Skin.F(14.5f), r.Width - pad * 2), Skin.F(14.5f), Skin.Ink,
-                new RectangleF(r.X + pad, r.Y + Dpi.F(36), r.Width - pad * 2, Dpi.F(24)));
+
+            // 右下：占用率（大号细体数字 + 小 %），名称让出位置自动省略
+            float reserve = 0f;
+            if (pct >= 0f)
+            {
+                string num = pct.ToString("0");
+                Font fn = Skin.NumL(Dpi.F(26f));
+                float nw = g.MeasureString(num, fn, 400, StringFormat.GenericTypographic).Width;
+                Font fu = Skin.F(12f);
+                float uw = g.MeasureString("%", fu, 400, StringFormat.GenericTypographic).Width;
+                float right = r.Right - pad;
+                Skin.TextL(g, "%", fu, Skin.Ink2,
+                    new RectangleF(right - uw - Dpi.F(1), r.Y + Dpi.F(48), uw + Dpi.F(4), Dpi.F(18)));
+                Skin.TextL(g, num, fn, Skin.Ink,
+                    new RectangleF(right - uw - Dpi.F(4) - nw - Dpi.F(2), r.Y + Dpi.F(36), nw + Dpi.F(6), Dpi.F(34)));
+                reserve = nw + uw + Dpi.F(14);
+            }
+
+            float nameW = r.Width - pad * 2 - reserve;
+            Skin.TextL(g, Fit(g, name, Skin.F(14.5f), nameW), Skin.F(14.5f), Skin.Ink,
+                new RectangleF(r.X + pad, r.Y + Dpi.F(36), nameW, Dpi.F(24)));
         }
 
         // ---------------- 通用 ----------------

@@ -934,12 +934,19 @@ namespace QuietScreen
             for (int i = 0; i < rows.Count; i++)
             {
                 Probe.ProcRow pr = rows[i];
-                Color dot = i == 0 ? Skin.P1 : (i == 1 ? Color.FromArgb(63, 198, 240)
-                              : (i == 2 ? Color.FromArgb(255, 160, 103) : Skin.Ink3));
-                using (SolidBrush b = new SolidBrush(dot))
-                    g.FillEllipse(b, r.X + pad, y + Dpi.F(10), Dpi.F(6), Dpi.F(6));
+                // 应用图标（跟进程列表同一套缓存）；图标还没取到时先画个彩色圆点占位
+                RectangleF iconRect = new RectangleF(r.X + pad, y + Dpi.F(5), Dpi.F(16), Dpi.F(16));
+                Bitmap bi = ProcIcon.Get(pr.Path);
+                if (bi != null) g.DrawImage(bi, iconRect);
+                else
+                {
+                    Color dot = i == 0 ? Skin.P1 : (i == 1 ? Color.FromArgb(63, 198, 240)
+                                  : (i == 2 ? Color.FromArgb(255, 160, 103) : Skin.Ink3));
+                    using (SolidBrush b = new SolidBrush(dot))
+                        g.FillEllipse(b, r.X + pad + Dpi.F(5), y + Dpi.F(10), Dpi.F(6), Dpi.F(6));
+                }
                 Skin.TextL(g, pr.Name, Skin.F(12f), Skin.Ink,
-                    new RectangleF(r.X + pad + Dpi.F(16), y, r.Width - pad * 2 - Dpi.F(120), Dpi.F(26)));
+                    new RectangleF(r.X + pad + Dpi.F(22), y, r.Width - pad * 2 - Dpi.F(126), Dpi.F(26)));
                 Skin.TextR(g, Probe.SpeedText(pr.WriteBps + pr.ReadBps), Skin.F(11.5f), Skin.Ink2,
                     new RectangleF(r.Right - pad - Dpi.F(110), y, Dpi.F(110), Dpi.F(26)));
                 y += Dpi.F(30);

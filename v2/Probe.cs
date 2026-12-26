@@ -687,9 +687,11 @@ namespace QuietScreen
         public static readonly List<DiskPerf> Disks = new List<DiskPerf>(); // 每块物理磁盘活动率
         public static readonly List<NicPerf> Nics = new List<NicPerf>();    // 每个网卡收发速率
         public static bool PerfActive;                              // 停在性能页才跑 WMI 采集
+        static int perfTurn;
 
         public class DiskPerf { public string Name; public float Active; public double ReadBps, WriteBps; }
         public class NicPerf { public string Name; public double SendBps, RecvBps; }
+        public static readonly List<float> GpuPct = new List<float>();      // 与 HwGpus 对齐的占用率 0~100
 
         // 设备页「本机硬件」用的明细（后台线程采集完整体替换引用，UI 只读）
         public static List<string[]> HwScreens = new List<string[]>();
@@ -1148,6 +1150,7 @@ namespace QuietScreen
                         {
                             TickPerfDisk();
                             TickPerfNic();
+                            if ((perfTurn++ & 1) == 0) TickPerfGpu();
                         }
                     }
                     catch { }
@@ -1208,6 +1211,139 @@ namespace QuietScreen
                     }
                 }
                 lock (Nics) { Nics.Clear(); Nics.AddRange(list); }
+            }
+            catch { }
+        }
+
+        // ---------- 显卡占用率 ----------
+        // 性能计数器（GPU Engine）的实例名里只有 LUID，没有显卡名字；
+        // 用 DXGI 枚举一次适配器，把 LUID 对回显卡名（跟 HwGpus 里的名字一致）。
+        static readonly Dictionary<string, string> gpuLuidName = new Dictionary<string, string>();
+        static bool gpuLuidTried;
+
+        [DllImport("dxgi.dll")]
+        static extern int CreateDXGIFactory1(ref Guid riid, out IntPtr ppFactory);
+
+        [ComImport, Guid("770aae78-f26f-4dba-a829-253c83d1b387"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IDxgiFactory1
+        {
+            void _0(); void _1(); void _2(); void _3();
+            void _4(); void _5(); void _6(); void _7(); void _8();
+            [PreserveSig] int EnumAdapters1(uint index, out IntPtr adapter);
+        }
+
+        [ComImport, Guid("29038f61-3839-4626-91fd-086879011a05"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IDxgiAdapter1
+        {
+            void _0(); void _1(); void _2(); void _3(); void _4(); void _5(); void _6();
+            [PreserveSig] int GetDesc1(out DxgiAdapterDesc desc);
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct DxgiAdapterDesc
+        {
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Description;
+            public uint VendorId, DeviceId, SubSysId, Revision;
+            public UIntPtr DedicatedVideoMemory, DedicatedSystemMemory, SharedSystemMemory;
+            public uint LuidLow; public int LuidHigh;
+            public uint Flags;
+        }
+
+        static void InitGpuLuids()
+        {
+            if (gpuLuidTried) return;
+            gpuLuidTried = true;
+            try
+            {
+                Guid iid = new Guid("770aae78-f26f-4dba-a829-253c83d1b387");
+                IntPtr fac;
+                if (CreateDXGIFactory1(ref iid, out fac) != 0 || fac == IntPtr.Zero) return;
+                try
+                {
+                    IDxgiFactory1 f = (IDxgiFactory1)Marshal.GetObjectForIUnknown(fac);
+                    for (uint i = 0; i < 16; i++)
+                    {
+                        IntPtr ap;
+                        if (f.EnumAdapters1(i, out ap) != 0) break;
+                        try
+                        {
+                            IDxgiAdapter1 a = (IDxgiAdapter1)Marshal.GetObjectForIUnknown(ap);
+                            DxgiAdapterDesc d;
+                            if (a.GetDesc1(out d) == 0 && !string.IsNullOrEmpty(d.Description))
+                                gpuLuidName[d.LuidLow.ToString("X8")] = d.Description;
+                        }
+                        finally { Marshal.Release(ap); }
+                    }
+                }
+                finally { Marshal.Release(fac); }
+            }
+            catch { }
+        }
+
+        static void TickPerfGpu()
+        {
+            try
+            {
+                InitGpuLuids();
+                if (gpuLuidName.Count == 0 || HwGpus.Count == 0) return;
+
+                // key = luid|引擎类型（3D / Copy / VideoDecode …），值是该引擎上所有进程的占用合计
+                Dictionary<string, float> eng = new Dictionary<string, float>();
+                using (ManagementObjectSearcher se = new ManagementObjectSearcher(
+                    "SELECT Name,UtilizationPercentage FROM Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine"))
+                {
+                    foreach (ManagementObject mo in se.Get())
+                    {
+                        string nm = Convert.ToString(mo["Name"]);
+                        float v = 0;
+                        try { v = Convert.ToSingle(mo["UtilizationPercentage"]); } catch { }
+                        mo.Dispose();
+                        if (string.IsNullOrEmpty(nm) || v <= 0) continue;
+                        int li = nm.IndexOf("luid_", StringComparison.Ordinal);
+                        int ei = nm.IndexOf("engtype_", StringComparison.Ordinal);
+                        if (li < 0 || ei < 0 || ei <= li) continue;
+                        string[] lp = nm.Substring(li + 5, ei - li - 5).Split('_');
+                        if (lp.Length < 2) continue;
+                        string luid = lp[1];
+                        if (luid.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) luid = luid.Substring(2);
+                        luid = luid.ToUpperInvariant();
+                        if (luid.Length > 8) luid = luid.Substring(luid.Length - 8);
+                        luid = luid.PadLeft(8, '0');
+                        string gname;
+                        if (!gpuLuidName.TryGetValue(luid, out gname)) continue;
+                        string key = luid + "|" + nm.Substring(ei + 8);
+                        float old;
+                        eng.TryGetValue(key, out old);
+                        eng[key] = old + v;
+                    }
+                }
+
+                // 每块卡取各引擎类型里的最高值（跟任务管理器的算法一致）
+                Dictionary<string, float> byLuid = new Dictionary<string, float>();
+                foreach (KeyValuePair<string, float> kv in eng)
+                {
+                    string luid = kv.Key.Substring(0, kv.Key.IndexOf('|'));
+                    float v = kv.Value > 100f ? 100f : kv.Value;
+                    float prev;
+                    if (!byLuid.TryGetValue(luid, out prev) || v > prev) byLuid[luid] = v;
+                }
+
+                List<float> res = new List<float>();
+                for (int i = 0; i < HwGpus.Count; i++)
+                {
+                    float v = 0;
+                    foreach (KeyValuePair<string, float> kv in byLuid)
+                    {
+                        string gname;
+                        if (!gpuLuidName.TryGetValue(kv.Key, out gname)) continue;
+                        bool same = string.Equals(gname, HwGpus[i], StringComparison.OrdinalIgnoreCase)
+                                 || gname.IndexOf(HwGpus[i], StringComparison.OrdinalIgnoreCase) >= 0
+                                 || HwGpus[i].IndexOf(gname, StringComparison.OrdinalIgnoreCase) >= 0;
+                        if (same && kv.Value > v) v = kv.Value;
+                    }
+                    res.Add(v);
+                }
+                lock (GpuPct) { GpuPct.Clear(); GpuPct.AddRange(res); }
             }
             catch { }
         }
