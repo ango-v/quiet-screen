@@ -15,6 +15,8 @@ namespace QuietScreen
 
         public abstract string Title { get; }
         public virtual bool Scrollable { get { return false; } }
+        /// <summary>这一页当前是否露着性能卡片（决定后台要不要跑磁盘/网卡性能采集）。</summary>
+        public virtual bool WantsPerf { get { return false; } }
         public abstract void Draw(Graphics g, RectangleF view);
 
         public virtual void OnTick() { }

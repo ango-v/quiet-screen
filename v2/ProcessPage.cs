@@ -11,10 +11,16 @@ namespace QuietScreen
     {
         public override string Title { get { return "进程"; } }
         public override bool Scrollable { get { return true; } }
+        public override bool WantsPerf { get { return sub == 1; } }
 
         int filter;                     // 0 全部 / 1 CPU / 2 内存 / 3 磁盘
         int selected = -1;
         int lastRow = -1;
+
+        // 子页签：0 进程列表 / 1 性能卡片（同一个「进程」导航项里的两页）
+        int sub;
+        readonly PerfPane perf = new PerfPane();
+        RectangleF rSub, rPerf;
         RectangleF rChips, rHead, rList, rFoot, rKill;
         readonly RectangleF[] rChip = new RectangleF[4];
         readonly string[] ChipNames = new string[] { "全部", "CPU", "内存", "磁盘" };
@@ -40,11 +46,23 @@ namespace QuietScreen
         public override void Layout()
         {
             RectangleF v = Host.View;
-            rChips = new RectangleF(v.X, v.Y, v.Width, Dpi.F(30));
+            float segW = Math.Min(Dpi.F(200), v.Width);
+            rSub = new RectangleF(v.X + (v.Width - segW) / 2f, v.Y + Dpi.F(2), segW, Dpi.F(32));
+            float top = rSub.Bottom + Dpi.F(12);
+            rChips = new RectangleF(v.X, top, v.Width, Dpi.F(30));
             rHead = new RectangleF(v.X, rChips.Bottom + Dpi.F(10), v.Width, Dpi.F(30));
             rFoot = new RectangleF(v.X, v.Bottom - Dpi.F(46), v.Width, Dpi.F(46));
             rList = new RectangleF(v.X, rHead.Bottom, v.Width, rFoot.Y - rHead.Bottom - Dpi.F(6));
             rKill = new RectangleF(rFoot.Right - Dpi.F(96), rFoot.Y + Dpi.F(6), Dpi.F(96), Dpi.F(34));
+            rPerf = new RectangleF(v.X, top, v.Width, v.Bottom - top);
+        }
+
+        /// <summary>切到「性能」子页签（截图自检用）。</summary>
+        public void ShowPerf()
+        {
+            sub = 1;
+            Scroll = 0;
+            ScrollMax = 0;
         }
 
         List<Probe.ProcRow> Rows()
@@ -66,11 +84,20 @@ namespace QuietScreen
             if (i < 0 || i > 3) i = 0;
             filter = i;
             selected = -1;
+            sub = 0;
             Scroll = 0;
+            ScrollMax = 0;
+        }
+
+        public override void OnTick()
+        {
+            if (sub == 1) perf.OnTick();
         }
 
         public override bool HandAt(PointF p)
         {
+            if (rSub.Contains(p)) return true;
+            if (sub == 1) return false;
             for (int i = 0; i < 4; i++)
                 if (rChip[i].Width > 0 && rChip[i].Contains(p)) return true;
             return rKill.Contains(p) || rList.Contains(p);
@@ -79,12 +106,25 @@ namespace QuietScreen
         /// <summary>列表数据每秒刷一次，没有逐帧动画，不必 60fps 空转。</summary>
         public override bool Busy
         {
-            get { return (DateTime.Now - lastFrame).TotalMilliseconds > 700; }
+            get
+            {
+                if (sub == 1) return perf.Busy;
+                return (DateTime.Now - lastFrame).TotalMilliseconds > 700;
+            }
         }
 
         public override void Draw(Graphics g, RectangleF v)
         {
             lastFrame = DateTime.Now;
+            Skin.Seg(g, rSub, new string[] { "进程", "性能" }, sub, false);
+            if (sub == 1)
+            {
+                float sm;
+                perf.Draw(g, rPerf, Scroll, out sm);
+                ScrollMax = sm;
+                ClampScroll();
+                return;
+            }
             HookIcons();
             // 筛选
             float x = rChips.X;
@@ -171,6 +211,20 @@ namespace QuietScreen
 
         public override void OnDown(PointF p)
         {
+            if (rSub.Contains(p))
+            {
+                int ns = p.X < rSub.X + rSub.Width / 2f ? 0 : 1;
+                if (ns != sub)
+                {
+                    sub = ns;
+                    Scroll = 0;
+                    ScrollMax = 0;
+                    Probe.PerfActive = (sub == 1);
+                }
+                return;
+            }
+            if (sub == 1) return;
+
             float x = rChips.X;
             for (int i = 0; i < ChipNames.Length; i++)
             {
@@ -201,7 +255,7 @@ namespace QuietScreen
 
         public override void OnWheel(int delta, PointF p)
         {
-            Scroll -= delta * 0.5f;
+            Scroll -= delta * (sub == 1 ? 0.4f : 0.5f);
             ClampScroll();
         }
 
@@ -243,6 +297,7 @@ namespace QuietScreen
 
         public override bool OnRight(PointF p)
         {
+            if (sub == 1) return false;
             if (!rList.Contains(p)) return false;
 
             float rowH = Dpi.F(32);

@@ -16,7 +16,7 @@ namespace QuietScreen
         public const float WWide = 900, HWide = 620;
         public const float RailW = 64;
 
-        internal Page[] Pages = new Page[6];
+        internal Page[] Pages = new Page[5];
         public int Cur;
         public bool Expanded;
         public float NightAnim;
@@ -59,7 +59,7 @@ namespace QuietScreen
         // 布局结果
         public RectangleF Rail, Main, Head, View;
         RectangleF rBrand, rSide, rTheme, rMin, rClose;
-        readonly RectangleF[] rNav = new RectangleF[6];
+        readonly RectangleF[] rNav = new RectangleF[5];
 
         // 交互
         Point lastPt;
@@ -153,7 +153,7 @@ namespace QuietScreen
             catch (Exception ex) { Log.I("kbdhook err " + ex.Message); }
         }
         float hoverSide, hoverTheme, hoverMin, hoverClose;
-        float[] hoverNav = new float[6];
+        float[] hoverNav = new float[5];
         bool pressedNav;
 
         Timer uiTimer, slowTimer, resizeTimer;
@@ -198,7 +198,7 @@ namespace QuietScreen
             expandT = Expanded ? 1f : 0f;
             LoadBg();
 
-            Pages[0] = new TimerPage();            Pages[1] = new MonitorPage();            Pages[2] = new ProcessPage();            Pages[3] = new DevicePage();            Pages[4] = new SettingsPage();            Pages[5] = new PerfPage();            for (int i = 0; i < Pages.Length; i++) Pages[i].Host = this;
+            Pages[0] = new TimerPage();            Pages[1] = new MonitorPage();            Pages[2] = new ProcessPage();            Pages[3] = new DevicePage();            Pages[4] = new SettingsPage();            for (int i = 0; i < Pages.Length; i++) Pages[i].Host = this;
 
             // 窗口本身就是一块固定大小的画布（宽版尺寸），可见区由 Region 从中间裁出来。
             // 这样展开/收起全程不换窗口尺寸，合成器拿不到中间态，也就没有那一闪。
@@ -462,7 +462,13 @@ namespace QuietScreen
                 if (ShotMode >= 0) { AppState.Mode = ShotMode; }
                 if (ShotTheme >= 0) { Skin.SetNight(ShotTheme == 1); NightAnim = Skin.Night; }
                 if (!string.IsNullOrEmpty(ShotSkin)) { Skin.SetSkin(ShotSkin); AppState.Skin = Skin.Name; }
-                if (ShotPath.IndexOf("perf") >= 0) { Cur = 5; Probe.PerfActive = true; }
+                if (ShotPath.IndexOf("perf") >= 0)
+                {
+                    Cur = 2;
+                    ProcessPage ppShot = Pages[2] as ProcessPage;
+                    if (ppShot != null) ppShot.ShowPerf();
+                    Probe.PerfActive = true;
+                }
                 else if (ShotPath.IndexOf("process") >= 0) Cur = 2;
                 else if (ShotPath.IndexOf("device") >= 0) Cur = 3;
                 else if (ShotPath.IndexOf("settings") >= 0) Cur = 4;
@@ -754,7 +760,7 @@ namespace QuietScreen
             rTheme = new RectangleF(rMin.X - Dpi.F(6) - bw, Head.Y + Dpi.F(1), bw, bw);
 
             float navY = Dpi.F(64) + Dpi.F(12);
-            for (int i = 0; i < 6; i++)
+            for (int i = 0; i < 5; i++)
             {
                 rNav[i] = new RectangleF(Dpi.F(12), navY + i * Dpi.F(48), Dpi.F(40), Dpi.F(40));
             }
@@ -879,7 +885,7 @@ namespace QuietScreen
             if (i < 0 || i >= Pages.Length) return;
             if (!Expanded && i != 0) return;
             Cur = i;
-            Probe.PerfActive = (Cur == 5);
+            Probe.PerfActive = Pages[Cur].WantsPerf;
             Pages[Cur].OnShow();
             Redraw();
         }
@@ -992,11 +998,12 @@ namespace QuietScreen
             if (expandAnim) return;
             try
             {
-                // 性能页可见才跑 WMI 后台采集（磁盘活动率 / 分网卡速率）
-                Probe.PerfActive = (Cur == 5);
+                // 性能卡片露出来时才跑 WMI 后台采集（磁盘活动率 / 分网卡速率）
+                bool perfOn = Pages[Cur].WantsPerf;
+                Probe.PerfActive = perfOn;
                 // 网卡/磁盘速率采样每次要 20~30ms，只有"传完自动关机"和监控页真正需要；
                 // 停在别的页面时直接跳过，空闲占用从 5% 掉到 0.x%。
-                if (AppState.AutoOffOnTransfer || Cur == 1 || Cur == 5)
+                if (AppState.AutoOffOnTransfer || Cur == 1 || perfOn)
                 {
                     Probe.TickNet();
                     Probe.TickDisk();
@@ -1557,7 +1564,7 @@ namespace QuietScreen
             IconFactory.DrawPlate(g, brand, Skin.P1, Skin.P2);
             IconFactory.DrawGlyph(g, brand, Color.FromArgb(253, 252, 248), Color.FromArgb(232, 227, 250));
 
-            for (int i = 0; i < 6; i++)
+            for (int i = 0; i < 5; i++)
             {
                 RectangleF r = rNav[i];
                 bool on = i == Cur;
@@ -1589,7 +1596,7 @@ namespace QuietScreen
                 case 2: return "process";
                 case 3: return "device";
                 case 4: return "settings";
-                default: return "gauge";
+                default: return "settings";
             }
         }
 
@@ -1655,7 +1662,7 @@ namespace QuietScreen
 
             if (Expanded)
             {
-                for (int i = 0; i < 6; i++)
+                for (int i = 0; i < 5; i++)
                     if (rNav[i].Contains(Lp(e.Location))) { pressedNav = true; Go(i); return; }
             }
 
@@ -1734,7 +1741,7 @@ namespace QuietScreen
         {
             base.OnMouseLeave(e);
             hoverSide = hoverTheme = hoverMin = hoverClose = 0;
-            for (int i = 0; i < 6; i++) hoverNav[i] = 0;
+            for (int i = 0; i < 5; i++) hoverNav[i] = 0;
             Cursor = Cursors.Default;
             // 把「鼠标已离开」告诉当前页，免得卡片悬停高亮一直亮着
             Pages[Cur].OnMove(new PointF(-9999f, -9999f));
@@ -1912,7 +1919,7 @@ namespace QuietScreen
             hoverTheme = rTheme.Contains(p) ? 1 : 0;
             hoverMin = rMin.Contains(p) ? 1 : 0;
             hoverClose = rClose.Contains(p) ? 1 : 0;
-            for (int i = 0; i < 6; i++) hoverNav[i] = (Expanded && rNav[i].Contains(p)) ? 1 : 0;
+            for (int i = 0; i < 5; i++) hoverNav[i] = (Expanded && rNav[i].Contains(p)) ? 1 : 0;
         }
 
         void ToggleNight()

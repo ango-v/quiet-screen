@@ -5,12 +5,10 @@ using System.Drawing.Drawing2D;
 
 namespace QuietScreen
 {
-    /// <summary>性能页：CPU / 内存 / 磁盘 / 网络 / GPU 的占用卡片 + 波形。</summary>
-    sealed class PerfPage : Page
+    /// <summary>性能卡片视图：CPU / 内存 / 磁盘 / 网络 / GPU 的占用卡片 + 波形。
+    /// 不是独立页面，嵌在「进程」页里当第二个子页签用。</summary>
+    sealed class PerfPane
     {
-        public override string Title { get { return "性能"; } }
-        public override bool Scrollable { get { return true; } }
-
         readonly float[] cpuHist = new float[60];   // 0~100
         readonly float[] memHist = new float[60];   // 0~100
         readonly List<float[]> diskHist = new List<float[]>(); // 每盘活动率 0~100
@@ -18,12 +16,12 @@ namespace QuietScreen
         DateTime lastPush = DateTime.MinValue;
         DateTime lastFrame = DateTime.MinValue;
 
-        public override bool Busy
+        public bool Busy
         {
             get { return (DateTime.Now - lastFrame).TotalMilliseconds > 900; }
         }
 
-        public override void OnTick()
+        public void OnTick()
         {
             if ((DateTime.Now - lastPush).TotalSeconds < 1) return;
             lastPush = DateTime.Now;
@@ -62,10 +60,10 @@ namespace QuietScreen
             lock (Probe.Nics) { return new List<Probe.NicPerf>(Probe.Nics); }
         }
 
-        public override void Draw(Graphics g, RectangleF v)
+        public void Draw(Graphics g, RectangleF v, float scroll, out float scrollMax)
         {
             lastFrame = DateTime.Now;
-            float y = v.Y - Scroll;
+            float y = v.Y - scroll;
             float w = v.Width;
             float gap = Dpi.F(10);
 
@@ -117,8 +115,7 @@ namespace QuietScreen
             }
 
             y += Dpi.F(4);
-            ScrollMax = Math.Max(0, (y + Scroll) - v.Bottom);
-            ClampScroll();
+            scrollMax = Math.Max(0, (y + scroll) - v.Bottom);
         }
 
         // ---------------- CPU ----------------
@@ -320,12 +317,6 @@ namespace QuietScreen
             while (s.Length > 1 && g.MeasureString(s + "…", f).Width > maxW)
                 s = s.Substring(0, s.Length - 1);
             return s + "…";
-        }
-
-        public override void OnWheel(int delta, PointF p)
-        {
-            Scroll -= delta * 0.4f;
-            ClampScroll();
         }
     }
 }
