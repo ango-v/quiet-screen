@@ -211,6 +211,11 @@ namespace QuietScreen
                         }
                         catch (Exception ex) { Log.I("blank: display notify err " + ex.Message); }
 
+                        // 先把纯黑遮罩盖好，再去关屏：等「显示器已关」的回报回来时不再临时建窗。
+                        // 面板刚灭那一瞬间建最顶层窗口，系统有时会顺手又把显示器点亮——多闪一下还得多关一次。
+                        // 顺带：关屏指令下去到面板真灭有一秒多，这段时间屏幕上已经是黑的，不露桌面。
+                        ShowOverlay();
+
                         // 稍等一下再关：让主界面隐藏、窗口让位先落地，免得刚关又被打扰
                         offTimer = new System.Windows.Forms.Timer();
                         offTimer.Interval = 350;
@@ -350,12 +355,11 @@ namespace QuietScreen
                 t.Start();
             }
 
-            /// <summary>屏幕真关掉后进入守屏：盖好黑遮罩、装上鼠标钩子，鼠标不再能把屏幕碰亮。</summary>
+            /// <summary>屏幕真关掉后进入守屏：装上鼠标钩子，鼠标不再能把屏幕碰亮（黑遮罩在开屏时就已盖好）。</summary>
             void EnterGuard()
             {
                 if (guarded || Volatile.Read(ref closeRequested) != 0) return;
                 guarded = true;
-                ShowOverlay();   // 先盖好：被碰醒的那一瞬间看到的是纯黑，不会露出桌面
                 try
                 {
                     llMouseProc = MouseHookCallback;
