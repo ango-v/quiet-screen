@@ -239,6 +239,7 @@ namespace QuietScreen
             if (kind == 0) f = Theme.Cjk(px, false);
             else if (kind == 1) f = Theme.Cjk(px, true);
             else if (kind == 2) f = Theme.Num(px);
+            else if (kind == 4) f = Theme.NumLight(px);
             else f = new Font("Segoe UI Semibold", px * Dpi.S, FontStyle.Bold, GraphicsUnit.Pixel);
             fontCache[key] = f;
             return f;
@@ -248,6 +249,7 @@ namespace QuietScreen
         public static Font FB(float px) { return CachedFont(px, 1); }
         public static Font Num(float px) { return CachedFont(px, 2); }
         public static Font NumB(float px) { return CachedFont(px, 3); }
+        public static Font NumL(float px) { return CachedFont(px, 4); }
 
         // ---------- 绘制辅助 ----------
         public static void Fill(Graphics g, RectangleF r, float rad, Color c)

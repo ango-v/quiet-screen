@@ -17,8 +17,8 @@ namespace QuietScreen
         int selected = -1;
         int lastRow = -1;
 
-        // 子页签：0 进程列表 / 1 性能卡片（同一个「进程」导航项里的两页）
-        int sub;
+        // 子页签：0 进程列表 / 1 性能卡片（同一个「进程」导航项里的两页，默认先看性能）
+        int sub = 1;
         readonly PerfPane perf = new PerfPane();
         RectangleF rSub, rPerf;
         RectangleF rChips, rHead, rList, rFoot, rKill;

@@ -11,7 +11,7 @@
 
 ## 下载
 
-[**QuietScreen-2.15.5.exe**](https://github.com/ango-v/quiet-screen/releases/latest/download/QuietScreen-2.15.5.exe) · 270 KB · Windows 10 / 11
+[**QuietScreen-2.15.6.exe**](https://github.com/ango-v/quiet-screen/releases/latest/download/QuietScreen-2.15.6.exe) · 270 KB · Windows 10 / 11
 
 首次运行可能弹 SmartScreen，选"更多信息 → 仍要运行"。要结束系统进程或调硬件时，右键"以管理员身份运行"。`Ctrl + Shift + ~` 在任何窗口都能把它叫到前台，退出了也能按；点「×」主窗口退出，后台只留一个监听，不要就在设置里关掉。
 

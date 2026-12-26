@@ -107,6 +107,14 @@ namespace QuietScreen
             return new Font(NumFamily, px * Dpi.S, FontStyle.Regular, GraphicsUnit.Pixel);
         }
 
+        static readonly string NumLightFamily = Pick("Segoe UI Light", "Segoe UI");
+
+        /// <summary>细体数字：大号主数值用，笔画轻，跟粗体标签拉开层次。</summary>
+        public static Font NumLight(float px)
+        {
+            return new Font(NumLightFamily, px * Dpi.S, FontStyle.Regular, GraphicsUnit.Pixel);
+        }
+
         // ---------------- 绘制原语 ----------------
 
         public static void Smooth(Graphics g)
