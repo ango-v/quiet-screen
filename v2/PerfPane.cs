@@ -6,7 +6,7 @@ using System.Drawing.Drawing2D;
 namespace QuietScreen
 {
     /// <summary>性能卡片视图：CPU / 内存 / 磁盘 / 网络 / GPU 的占用卡片 + 波形。
-    /// 不是独立页面，嵌在「进程」页里当第二个子页签用。</summary>
+    /// 不是独立页面，嵌在「进程」页里当子页签用。</summary>
     sealed class PerfPane
     {
         readonly float[] cpuHist = new float[60];   // 0~100
@@ -67,40 +67,40 @@ namespace QuietScreen
             float w = v.Width;
             float gap = Dpi.F(10);
 
-            DrawCpu(g, new RectangleF(v.X, y, w, Dpi.F(120)));
-            y += Dpi.F(120) + gap;
-            DrawMem(g, new RectangleF(v.X, y, w, Dpi.F(120)));
-            y += Dpi.F(120) + gap;
+            DrawCpu(g, new RectangleF(v.X, y, w, Dpi.F(128)));
+            y += Dpi.F(128) + gap;
+            DrawMem(g, new RectangleF(v.X, y, w, Dpi.F(128)));
+            y += Dpi.F(128) + gap;
 
             List<Probe.DiskPerf> disks = SnapshotDisks();
             if (disks.Count == 0)
             {
-                DrawDiskFallback(g, new RectangleF(v.X, y, w, Dpi.F(96)));
-                y += Dpi.F(96) + gap;
+                DrawDiskFallback(g, new RectangleF(v.X, y, w, Dpi.F(112)));
+                y += Dpi.F(112) + gap;
             }
             else
             {
                 for (int i = 0; i < disks.Count; i++)
                 {
                     float[] h = i < diskHist.Count ? diskHist[i] : new float[60];
-                    DrawDisk(g, new RectangleF(v.X, y, w, Dpi.F(96)), disks[i], i, h);
-                    y += Dpi.F(96) + gap;
+                    DrawDisk(g, new RectangleF(v.X, y, w, Dpi.F(112)), disks[i], i, h);
+                    y += Dpi.F(112) + gap;
                 }
             }
 
             List<Probe.NicPerf> nics = SnapshotNics();
             if (nics.Count == 0)
             {
-                DrawNicFallback(g, new RectangleF(v.X, y, w, Dpi.F(96)));
-                y += Dpi.F(96) + gap;
+                DrawNicFallback(g, new RectangleF(v.X, y, w, Dpi.F(112)));
+                y += Dpi.F(112) + gap;
             }
             else
             {
                 for (int i = 0; i < nics.Count; i++)
                 {
                     float[] h = i < nicHist.Count ? nicHist[i] : new float[60];
-                    DrawNic(g, new RectangleF(v.X, y, w, Dpi.F(96)), nics[i], h);
-                    y += Dpi.F(96) + gap;
+                    DrawNic(g, new RectangleF(v.X, y, w, Dpi.F(112)), nics[i], h);
+                    y += Dpi.F(112) + gap;
                 }
             }
 
@@ -118,34 +118,89 @@ namespace QuietScreen
             scrollMax = Math.Max(0, (y + scroll) - v.Bottom);
         }
 
+        // ---------------- 卡片骨架 ----------------
+        // 三层结构：小标题与说明（最轻）→ 大号主数值（最重）→ 明细行（中间），
+        // 右边是带淡网格的走势区 —— 和监控页的卡片同一套层级。
+
+        static void Base(Graphics g, RectangleF r)
+        {
+            using (Pen p = new Pen(Color.FromArgb(24, 128, 128, 150), 1f))
+            {
+                for (int i = 0; i <= 2; i++)
+                {
+                    float yy = r.Y + r.Height * i / 2f;
+                    g.DrawLine(p, r.X, yy, r.Right, yy);
+                }
+            }
+        }
+
+        static void Chip(Graphics g, float x, float y, string word, Color c)
+        {
+            Font fc = Skin.F(10.5f);
+            float cw = g.MeasureString(word, fc, 400, StringFormat.GenericTypographic).Width * 1.25f + Dpi.F(24);
+            if (cw < Dpi.F(56)) cw = Dpi.F(56);
+            RectangleF chip = new RectangleF(x, y, cw, Dpi.F(20));
+            Theme.Fill(g, chip, Dpi.F(10), Theme.Alpha(c, 26));
+            Skin.TextC(g, word, fc, c, chip);
+        }
+
+        static string LevelWord(float pct)
+        {
+            if (pct < 20f) return "空闲";
+            if (pct < 50f) return "轻载";
+            if (pct < 75f) return "中载";
+            if (pct < 90f) return "高载";
+            return "满载";
+        }
+
+        /// <summary>左侧「大号码 + 单位 + 负载胶囊」这一排，返回结束的 x。</summary>
+        float BigPct(Graphics g, RectangleF r, float y, string num, float fontSize, float pct)
+        {
+            float pad = Dpi.F(16);
+            Color c = LoadColor(pct);
+            Font fb = Skin.NumB(Dpi.F(fontSize));
+            RectangleF nr = new RectangleF(r.X + pad, y, Dpi.F(160), Dpi.F(fontSize + 12f));
+            Skin.TextL(g, num, fb, c, nr);
+            float nw = g.MeasureString(num, fb, 400, StringFormat.GenericTypographic).Width;
+
+            Font fu = Skin.F(13f);
+            Skin.TextL(g, "%", fu, Skin.Ink2,
+                new RectangleF(nr.X + nw + Dpi.F(5), nr.Y + Dpi.F(fontSize * 0.46f), Dpi.F(30), Dpi.F(20)));
+            float uw = g.MeasureString("%", fu, 400, StringFormat.GenericTypographic).Width;
+
+            Chip(g, nr.X + nw + uw + Dpi.F(14), nr.Y + Dpi.F(fontSize * 0.34f), LevelWord(pct), c);
+            return nr.X + nw + uw;
+        }
+
+        RectangleF Plot(RectangleF r)
+        {
+            float pad = Dpi.F(16);
+            return new RectangleF(r.X + r.Width * 0.46f, r.Y + Dpi.F(20),
+                                  r.Width * 0.50f - pad, r.Height - Dpi.F(40));
+        }
+
         // ---------------- CPU ----------------
         void DrawCpu(Graphics g, RectangleF r)
         {
             Skin.CardBox(g, r, Dpi.F(16));
             float pad = Dpi.F(16);
-            Skin.TextL(g, "CPU", Skin.F(11f), Skin.Ink3, new RectangleF(r.X + pad, r.Y + Dpi.F(11), Dpi.F(120), Dpi.F(14)));
+            Skin.TextL(g, "CPU", Skin.F(11f), Skin.Ink3, new RectangleF(r.X + pad, r.Y + Dpi.F(12), Dpi.F(80), Dpi.F(14)));
 
-            string name = Fit(g, Probe.CpuName, Skin.F(10f), r.Width * 0.34f);
+            string name = Fit(g, Probe.CpuName, Skin.F(10.5f), r.Width * 0.46f);
             if (name.Length > 0)
-                Skin.TextR(g, name, Skin.F(10f), Skin.Ink3,
-                    new RectangleF(r.Right - pad - r.Width * 0.34f, r.Y + Dpi.F(11), r.Width * 0.34f, Dpi.F(14)));
+                Skin.TextR(g, name, Skin.F(10.5f), Skin.Ink3,
+                    new RectangleF(r.Right - pad - r.Width * 0.46f, r.Y + Dpi.F(12), r.Width * 0.46f, Dpi.F(14)));
 
-            Color c = LoadColor(Probe.CpuPct);
-            string pct = Probe.CpuPct.ToString("0");
-            Font fb = Skin.NumB(Dpi.F(32));
-            RectangleF nr = new RectangleF(r.X + pad, r.Y + Dpi.F(28), Dpi.F(110), Dpi.F(42));
-            Skin.TextL(g, pct, fb, c, nr);
-            float nw = g.MeasureString(pct, fb).Width;
-            Skin.TextL(g, "%", Skin.F(13f), Skin.Ink2,
-                new RectangleF(nr.X + nw + Dpi.F(4), nr.Y + Dpi.F(15), Dpi.F(30), Dpi.F(20)));
+            BigPct(g, r, r.Y + Dpi.F(28), Probe.CpuPct.ToString("0"), 34f, Probe.CpuPct);
 
-            string sub = CpuGHz() + (Probe.Cores > 0 ? " · " + Probe.Cores + " 核" : "");
+            string ghz = CpuGHz();
+            string sub = ghz + (Probe.Cores > 0 ? (ghz.Length > 0 ? " · " : "") + Probe.Cores + " 核" : "");
             Skin.TextL(g, sub, Skin.F(11.5f), Skin.Ink2,
-                new RectangleF(r.X + pad, r.Y + Dpi.F(78), r.Width * 0.4f, Dpi.F(18)));
+                new RectangleF(r.X + pad, r.Y + Dpi.F(82), r.Width * 0.42f, Dpi.F(18)));
 
-            RectangleF plot = new RectangleF(r.X + r.Width * 0.46f, r.Y + Dpi.F(16),
-                                             r.Width * 0.50f - pad, r.Height - Dpi.F(32));
-            SparkNorm(g, plot, cpuHist, 100f, c);
+            RectangleF plot = Plot(r);
+            Base(g, plot);
+            SparkNorm(g, plot, cpuHist, 100f, LoadColor(Probe.CpuPct));
         }
 
         string CpuGHz()
@@ -159,20 +214,18 @@ namespace QuietScreen
         {
             Skin.CardBox(g, r, Dpi.F(16));
             float pad = Dpi.F(16);
-            Skin.TextL(g, "内存", Skin.F(11f), Skin.Ink3, new RectangleF(r.X + pad, r.Y + Dpi.F(11), Dpi.F(120), Dpi.F(14)));
+            Skin.TextL(g, "内存", Skin.F(11f), Skin.Ink3, new RectangleF(r.X + pad, r.Y + Dpi.F(12), Dpi.F(80), Dpi.F(14)));
+            Skin.TextR(g, "共 " + Probe.MemTotalGB.ToString("0") + " GB", Skin.F(10.5f), Skin.Ink3,
+                new RectangleF(r.Right - pad - Dpi.F(160), r.Y + Dpi.F(12), Dpi.F(160), Dpi.F(14)));
 
-            Color c = LoadColor(Probe.MemPct);
-            string big = Probe.MemUsedGB.ToString("0.0") + " / " + Probe.MemTotalGB.ToString("0") + " GB";
-            Font fb = Skin.NumB(Dpi.F(22));
-            RectangleF nr = new RectangleF(r.X + pad, r.Y + Dpi.F(28), r.Width * 0.42f, Dpi.F(32));
-            Skin.TextL(g, big, fb, c, nr);
+            BigPct(g, r, r.Y + Dpi.F(28), Probe.MemPct.ToString("0"), 34f, Probe.MemPct);
 
-            Skin.TextL(g, "已用 " + Probe.MemPct.ToString("0") + " %", Skin.F(11.5f), Skin.Ink2,
-                new RectangleF(r.X + pad, r.Y + Dpi.F(76), r.Width * 0.4f, Dpi.F(18)));
+            Skin.TextL(g, "已用 " + Probe.MemUsedGB.ToString("0.0") + " / " + Probe.MemTotalGB.ToString("0") + " GB",
+                Skin.F(11.5f), Skin.Ink2, new RectangleF(r.X + pad, r.Y + Dpi.F(82), r.Width * 0.42f, Dpi.F(18)));
 
-            RectangleF plot = new RectangleF(r.X + r.Width * 0.46f, r.Y + Dpi.F(16),
-                                             r.Width * 0.50f - pad, r.Height - Dpi.F(32));
-            SparkNorm(g, plot, memHist, 100f, c);
+            RectangleF plot = Plot(r);
+            Base(g, plot);
+            SparkNorm(g, plot, memHist, 100f, LoadColor(Probe.MemPct));
         }
 
         // ---------------- 磁盘 ----------------
@@ -181,25 +234,17 @@ namespace QuietScreen
             Skin.CardBox(g, r, Dpi.F(16));
             float pad = Dpi.F(16);
 
-            string label = DiskLabel(d.Name, idx);
-            Skin.TextL(g, label, Skin.F(11f), Skin.Ink3, new RectangleF(r.X + pad, r.Y + Dpi.F(10), r.Width * 0.42f, Dpi.F(14)));
+            Skin.TextL(g, DiskLabel(d.Name, idx), Skin.F(11f), Skin.Ink3,
+                new RectangleF(r.X + pad, r.Y + Dpi.F(12), r.Width * 0.42f, Dpi.F(14)));
 
-            Color c = LoadColor(d.Active);
-            string pct = d.Active.ToString("0");
-            Font fb = Skin.NumB(Dpi.F(26));
-            RectangleF nr = new RectangleF(r.X + pad, r.Y + Dpi.F(26), Dpi.F(90), Dpi.F(36));
-            Skin.TextL(g, pct, fb, c, nr);
-            float nw = g.MeasureString(pct, fb).Width;
-            Skin.TextL(g, "%", Skin.F(12f), Skin.Ink2,
-                new RectangleF(nr.X + nw + Dpi.F(4), nr.Y + Dpi.F(12), Dpi.F(28), Dpi.F(18)));
+            BigPct(g, r, r.Y + Dpi.F(28), d.Active.ToString("0"), 28f, d.Active);
 
-            string io = "读 " + Probe.SpeedText(d.ReadBps) + " · 写 " + Probe.SpeedText(d.WriteBps);
-            Skin.TextL(g, io, Skin.F(10.5f), Skin.Ink2,
-                new RectangleF(r.X + pad, r.Y + Dpi.F(66), r.Width * 0.42f, Dpi.F(16)));
+            Skin.TextL(g, "读取 " + Probe.SpeedText(d.ReadBps) + " · 写入 " + Probe.SpeedText(d.WriteBps),
+                Skin.F(11.5f), Skin.Ink2, new RectangleF(r.X + pad, r.Y + Dpi.F(74), r.Width * 0.42f, Dpi.F(18)));
 
-            RectangleF plot = new RectangleF(r.X + r.Width * 0.46f, r.Y + Dpi.F(14),
-                                             r.Width * 0.50f - pad, r.Height - Dpi.F(28));
-            SparkNorm(g, plot, hist, 100f, c);
+            RectangleF plot = Plot(r);
+            Base(g, plot);
+            SparkNorm(g, plot, hist, 100f, LoadColor(d.Active));
         }
 
         static string DiskLabel(string name, int idx)
@@ -219,12 +264,11 @@ namespace QuietScreen
         {
             Skin.CardBox(g, r, Dpi.F(16));
             float pad = Dpi.F(16);
-            Skin.TextL(g, "磁盘", Skin.F(11f), Skin.Ink3, new RectangleF(r.X + pad, r.Y + Dpi.F(10), Dpi.F(120), Dpi.F(14)));
-            string io = "读 " + Probe.SpeedText(Probe.DiskReadBps) + " · 写 " + Probe.SpeedText(Probe.DiskWriteBps);
-            Skin.TextL(g, io, Skin.F(13f), Skin.Ink,
-                new RectangleF(r.X + pad, r.Y + Dpi.F(32), r.Width - pad * 2, Dpi.F(24)));
+            Skin.TextL(g, "磁盘", Skin.F(11f), Skin.Ink3, new RectangleF(r.X + pad, r.Y + Dpi.F(12), Dpi.F(120), Dpi.F(14)));
+            Skin.TextL(g, "读取 " + Probe.SpeedText(Probe.DiskReadBps) + " · 写入 " + Probe.SpeedText(Probe.DiskWriteBps),
+                Skin.F(16f), Skin.Ink, new RectangleF(r.X + pad, r.Y + Dpi.F(34), r.Width - pad * 2, Dpi.F(26)));
             Skin.TextL(g, "系统未提供分盘活动率，显示全盘读写", Skin.F(10.5f), Skin.Ink3,
-                new RectangleF(r.X + pad, r.Y + Dpi.F(62), r.Width - pad * 2, Dpi.F(16)));
+                new RectangleF(r.X + pad, r.Y + Dpi.F(74), r.Width - pad * 2, Dpi.F(16)));
         }
 
         // ---------------- 网络 ----------------
@@ -233,21 +277,22 @@ namespace QuietScreen
             Skin.CardBox(g, r, Dpi.F(16));
             float pad = Dpi.F(16);
             string label = NicLabel(n.Name);
-            Skin.TextL(g, label, Skin.F(11f), Skin.Ink3, new RectangleF(r.X + pad, r.Y + Dpi.F(10), r.Width * 0.42f, Dpi.F(14)));
-            string full = (label == n.Name) ? "" : Fit(g, n.Name, Skin.F(10f), r.Width * 0.42f);
+            Skin.TextL(g, label, Skin.F(11f), Skin.Ink3, new RectangleF(r.X + pad, r.Y + Dpi.F(12), r.Width * 0.42f, Dpi.F(14)));
+            string full = (label == n.Name) ? "" : Fit(g, n.Name, Skin.F(10f), r.Width * 0.46f);
             if (full.Length > 0)
-                Skin.TextL(g, full, Skin.F(10f), Skin.Ink3,
-                    new RectangleF(r.X + pad, r.Y + Dpi.F(64), r.Width * 0.42f, Dpi.F(14)));
+                Skin.TextR(g, full, Skin.F(10f), Skin.Ink3,
+                    new RectangleF(r.Right - pad - r.Width * 0.46f, r.Y + Dpi.F(12), r.Width * 0.46f, Dpi.F(14)));
 
-            string send = Probe.SpeedText(n.SendBps);
-            string recv = Probe.SpeedText(n.RecvBps);
-            string rate = "发送 " + send + " · 接收 " + recv;
-            Skin.TextL(g, rate, Skin.F(12f), Skin.Ink,
-                new RectangleF(r.X + pad, r.Y + Dpi.F(32), r.Width * 0.42f, Dpi.F(20)));
+            // 主线：下行（接收）大号；次线：上行（发送）
+            Font fb = Skin.NumB(Dpi.F(24));
+            string recv = "↓ " + Probe.SpeedText(n.RecvBps);
+            RectangleF nr = new RectangleF(r.X + pad, r.Y + Dpi.F(30), r.Width * 0.42f, Dpi.F(34));
+            Skin.TextL(g, recv, fb, Skin.P1, nr);
+            Skin.TextL(g, "↑ " + Probe.SpeedText(n.SendBps), Skin.F(11.5f), Skin.Ink2,
+                new RectangleF(r.X + pad, r.Y + Dpi.F(72), r.Width * 0.42f, Dpi.F(18)));
 
-            // 波形按发送+接收总量画
-            RectangleF plot = new RectangleF(r.X + r.Width * 0.46f, r.Y + Dpi.F(14),
-                                             r.Width * 0.50f - pad, r.Height - Dpi.F(28));
+            RectangleF plot = Plot(r);
+            Base(g, plot);
             SparkNorm(g, plot, hist, 131072f, Skin.P1);
         }
 
@@ -267,10 +312,13 @@ namespace QuietScreen
         {
             Skin.CardBox(g, r, Dpi.F(16));
             float pad = Dpi.F(16);
-            Skin.TextL(g, Probe.NetName, Skin.F(11f), Skin.Ink3, new RectangleF(r.X + pad, r.Y + Dpi.F(10), r.Width * 0.42f, Dpi.F(14)));
-            string rate = "发送 " + Probe.SpeedText(Probe.UpBps) + " · 接收 " + Probe.SpeedText(Probe.DownBps);
-            Skin.TextL(g, rate, Skin.F(12f), Skin.Ink,
-                new RectangleF(r.X + pad, r.Y + Dpi.F(32), r.Width - pad * 2, Dpi.F(20)));
+            string label = NicLabel(Probe.NetName);
+            Skin.TextL(g, label, Skin.F(11f), Skin.Ink3, new RectangleF(r.X + pad, r.Y + Dpi.F(12), r.Width * 0.42f, Dpi.F(14)));
+            Font fb = Skin.NumB(Dpi.F(24));
+            Skin.TextL(g, "↓ " + Probe.SpeedText(Probe.DownBps), fb, Skin.P1,
+                new RectangleF(r.X + pad, r.Y + Dpi.F(30), r.Width * 0.42f, Dpi.F(34)));
+            Skin.TextL(g, "↑ " + Probe.SpeedText(Probe.UpBps), Skin.F(11.5f), Skin.Ink2,
+                new RectangleF(r.X + pad, r.Y + Dpi.F(72), r.Width * 0.42f, Dpi.F(18)));
         }
 
         // ---------------- GPU ----------------
@@ -278,12 +326,12 @@ namespace QuietScreen
         {
             Skin.CardBox(g, r, Dpi.F(16));
             float pad = Dpi.F(16);
-            Skin.TextL(g, "GPU " + idx, Skin.F(11f), Skin.Ink3, new RectangleF(r.X + pad, r.Y + Dpi.F(10), Dpi.F(90), Dpi.F(14)));
+            Skin.TextL(g, "GPU " + idx, Skin.F(11f), Skin.Ink3, new RectangleF(r.X + pad, r.Y + Dpi.F(12), Dpi.F(90), Dpi.F(14)));
             if (vram.Length > 0)
-                Skin.TextR(g, vram, Skin.F(11f), Skin.Ink2,
-                    new RectangleF(r.Right - pad - Dpi.F(120), r.Y + Dpi.F(10), Dpi.F(120), Dpi.F(14)));
-            Skin.TextL(g, Fit(g, name, Skin.F(12.5f), r.Width - pad * 2), Skin.F(12.5f), Skin.Ink,
-                new RectangleF(r.X + pad, r.Y + Dpi.F(32), r.Width - pad * 2, Dpi.F(22)));
+                Skin.TextR(g, "显存 " + vram, Skin.F(10.5f), Skin.Ink3,
+                    new RectangleF(r.Right - pad - Dpi.F(160), r.Y + Dpi.F(12), Dpi.F(160), Dpi.F(14)));
+            Skin.TextL(g, Fit(g, name, Skin.F(13f), r.Width - pad * 2), Skin.F(13f), Skin.Ink,
+                new RectangleF(r.X + pad, r.Y + Dpi.F(34), r.Width - pad * 2, Dpi.F(22)));
         }
 
         // ---------------- 通用 ----------------

@@ -116,11 +116,14 @@ namespace QuietScreen
         public override void Draw(Graphics g, RectangleF v)
         {
             lastFrame = DateTime.Now;
-            Skin.Seg(g, rSub, new string[] { "进程", "性能" }, sub, false);
+            Skin.Seg(g, rSub, new string[] { "性能", "进程" }, 1 - sub, false);
             if (sub == 1)
             {
                 float sm;
+                GraphicsState ps = g.Save();
+                g.SetClip(rPerf);
                 perf.Draw(g, rPerf, Scroll, out sm);
+                g.Restore(ps);
                 ScrollMax = sm;
                 ClampScroll();
                 return;
@@ -213,7 +216,8 @@ namespace QuietScreen
         {
             if (rSub.Contains(p))
             {
-                int ns = p.X < rSub.X + rSub.Width / 2f ? 0 : 1;
+                // 左边是「性能」，右边是「进程」
+                int ns = p.X < rSub.X + rSub.Width / 2f ? 1 : 0;
                 if (ns != sub)
                 {
                     sub = ns;
