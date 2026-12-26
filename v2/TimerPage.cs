@@ -283,7 +283,7 @@ namespace QuietScreen
             {
                 case 1: return "全屏黑 · 远程照常操作";
                 case 2: return "铺遮挡图 · 远程照常操作";
-                default: return "关闭显示器 · 动键鼠即亮";
+                default: return "关闭显示器 · 双击亮屏";
             }
         }
 
@@ -293,7 +293,7 @@ namespace QuietScreen
             {
                 case 1: return running ? "到点全屏黑" : "全屏黑 · 远程照常操作";
                 case 2: return running ? "到点铺图" : "铺遮挡图 · 远程照常操作";
-                default: return running ? "到点关闭显示器" : "关闭显示器 · 动键鼠即亮";
+                default: return running ? "到点关闭显示器" : "关闭显示器 · 双击亮屏";
             }
         }
 
@@ -690,7 +690,7 @@ namespace QuietScreen
             }
             else
             {
-                // 到点息屏：请系统关闭显示器，背光真正熄灭，任何键鼠输入即亮
+                // 到点息屏：请系统关闭显示器，背光真正熄灭；鼠标碰不亮，双击或按任意键醒
                 Host.Hide();
                 Blanker.Start(AppState.After, AppState.BgImage);
             }

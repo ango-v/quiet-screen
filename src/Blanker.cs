@@ -13,11 +13,14 @@ namespace QuietScreen
     /// 息屏。运行在独立线程上，拥有自己的消息循环：
     /// 1) 主界面线程即使卡死，息屏线程仍能自己响应热键并退出；
     /// 2) 进程结束（崩溃 / 被杀）时窗口随进程销毁，不会把屏幕永久留在黑色；
-    /// 3) 不使用任何全局输入钩子 —— 钩子超时会拖死整个系统的输入队列。
+    /// 3) 热键全靠一个独立的息屏线程：主界面即使卡死，它仍能自己响应热键退出；
+    ///    熄屏后为了防止鼠标碰一下就亮，才临时挂一个低级鼠标钩子（只在守屏那段时间有效，
+    ///    会话一结束立刻卸掉），回调里只做判定、不干重活。
     ///
     /// 三种形态：
-    ///   熄屏 —— 请系统关闭显示器（和显示器空闲自动关闭同一套机制），背光真正熄灭，
-    ///           任何键鼠输入立刻亮屏；系统没关掉就退到纯黑遮罩兜底。
+    ///   熄屏 —— 请系统关闭显示器（和显示器空闲自动关闭同一套机制），背光真正熄灭；
+    ///           关屏后进入守屏：鼠标移动/单击不唤醒（事件被吞掉），左键双击或按键盘任意键才亮屏。
+    ///           系统没关掉就退到纯黑遮罩兜底。
     ///   黑屏 —— 全屏纯 #000 遮罩，遮罩不进屏幕捕获，远程端看到的是真实桌面；
     ///   图屏 —— 遮罩上铺一张自定义图（读配置里的背景图），其余同黑屏。
     /// </summary>
@@ -153,6 +156,18 @@ namespace QuietScreen
             IntPtr powerNotify = IntPtr.Zero;
             System.Windows.Forms.Timer offTimer;
 
+            // 守屏：系统关屏后，物理鼠标移动/单击不再把屏幕点亮，要双击左键（或按键盘任意键）才醒。
+            // 系统层没法屏蔽「输入唤醒显示器」，所以做法是：屏幕上预先盖一层纯黑遮罩（被碰醒的
+            // 一瞬间看到的也是黑），鼠标事件在低级钩子里吞掉、并识别双击；被意外点亮就立刻再关回去。
+            bool guarded;
+            IntPtr llMouseHook = IntPtr.Zero;
+            Native.LowLevelProc llMouseProc;
+            uint lastClickTime;             // 鼠标事件自带的时刻（不是收到处理的时刻：线程可能正卡在关屏调用上）
+            int lastClickX, lastClickY;
+            bool lastClickSeen;
+            DateTime lastWakeAt = DateTime.MinValue;
+            int wakeSuppressed;
+
             public Session(int style, string coverPath)
             {
                 this.Style = style;
@@ -184,7 +199,7 @@ namespace QuietScreen
                     // 不再写显示器亮度：那块屏亮度归零会直接进 DPMS 深睡，
                     // DDC 断链以后软件叫不醒，只能人去按电源键。
                     // 熄屏 = 请系统关闭显示器（和显示器空闲自动关闭是同一套机制），
-                    // 背光真正熄灭；任何键鼠输入立刻亮屏。
+                    // 背光真正熄灭；关屏后进入守屏（见 EnterGuard）：鼠标碰不亮，双击或按键才醒。
                     if (Style == StyleOff)
                     {
                         try
@@ -241,6 +256,9 @@ namespace QuietScreen
                 finally
                 {
                     Alive = false;
+                    guarded = false;
+                    try { if (llMouseHook != IntPtr.Zero) Native.UnhookWindowsHookEx(llMouseHook); } catch { }
+                    llMouseHook = IntPtr.Zero;
                     try { if (llHook != IntPtr.Zero) Native.UnhookWindowsHookEx(llHook); } catch { }
                     llHook = IntPtr.Zero;
                     try { if (powerNotify != IntPtr.Zero) Native.UnregisterPowerSettingNotification(powerNotify); } catch { }
@@ -279,16 +297,104 @@ namespace QuietScreen
             /// <summary>系统报告的显示器开关状态：0 = 已关，1 = 亮着。</summary>
             internal void OnDisplayState(int state)
             {
+                if (Volatile.Read(ref closeRequested) != 0) return;   // 会话正在收尾，别再理
                 if (state == 0)
                 {
                     if (!displayWentOff) Log.I("blank: display off confirmed");
+                    else if (guarded && lastWakeAt != DateTime.MinValue)
+                        Log.I("blank: guard re-off confirmed (" + (int)(DateTime.UtcNow - lastWakeAt).TotalMilliseconds + "ms after wake notify)");
                     displayWentOff = true;
+                    if (Style == StyleOff) EnterGuard();
                 }
                 else if (state == 1)
                 {
+                    if (guarded)
+                    {
+                        // 显示器被意外弄亮了（鼠标碰了一下、别的程序要求显示等）：马上再关回去
+                        wakeSuppressed++;
+                        lastWakeAt = DateTime.UtcNow;
+                        Native.MonitorOff(sink.Handle);
+                        Log.I("blank: guarded wake -> off again #" + wakeSuppressed);
+                        return;
+                    }
                     // 注册时系统会先报一次当前状态（亮着），那不算唤醒；只有「关过之后再亮」才算
                     if (displayWentOff && !overlayShown) Dismiss("display on");
                 }
+            }
+
+            /// <summary>屏幕真关掉后进入守屏：盖好黑遮罩、装上鼠标钩子，鼠标不再能把屏幕碰亮。</summary>
+            void EnterGuard()
+            {
+                if (guarded || Volatile.Read(ref closeRequested) != 0) return;
+                guarded = true;
+                ShowOverlay();   // 先盖好：被碰醒的那一瞬间看到的是纯黑，不会露出桌面
+                try
+                {
+                    llMouseProc = MouseHookCallback;
+                    llMouseHook = Native.SetWindowsHookEx(14 /* WH_MOUSE_LL */, llMouseProc,
+                                                          Native.GetModuleHandle(null), 0);
+                    Log.I("blank: guard on, mouse hook=" + llMouseHook + " err=" + Marshal.GetLastWin32Error());
+                }
+                catch (Exception ex) { Log.I("blank: guard hook err " + ex.Message); }
+            }
+
+            /// <summary>从守屏里醒过来：撤掉拦截、补一次输入把显示器带亮、结束这次息屏。</summary>
+            void WakeFromGuard(string reason)
+            {
+                if (!guarded) return;
+                guarded = false;
+                Log.I("blank: wake by " + reason + " (suppressed " + wakeSuppressed + ")");
+                // 触发唤醒的点击/按键可能已经被钩子吞掉了，系统没看到输入：补一次合成输入确保背光回来。
+                // 不能在这个钩子回调里直接送（SendInput 会等同线程的钩子回调返回，平白卡一秒），
+                // 丢到消息循环里去做，顺序是先补输入、再收尾。
+                Post(WakeInput);
+                Dismiss(reason);
+            }
+
+            static void WakeInput()
+            {
+                try
+                {
+                    Native.mouse_event(Native.MOUSEEVENTF_MOVE, 1, 0, 0, UIntPtr.Zero);
+                    Native.mouse_event(Native.MOUSEEVENTF_MOVE, -1, 0, 0, UIntPtr.Zero);
+                }
+                catch { }
+            }
+
+            /// <summary>守屏期间的鼠标钩子：物理鼠标的事件全部吞掉，只认「左键双击」当唤醒。</summary>
+            IntPtr MouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
+            {
+                try
+                {
+                    if (nCode >= 0 && guarded)
+                    {
+                        int flags = Marshal.ReadInt32(lParam, 12);   // MSLLHOOKSTRUCT.flags
+                        if ((flags & 1) == 0)                        // LLMHF_INJECTED：远程/自动化发的输入放行
+                        {
+                            int msg = wParam.ToInt32();
+                            if (msg == 0x0201)                       // WM_LBUTTONDOWN
+                            {
+                                int x = Marshal.ReadInt32(lParam, 0);
+                                int y = Marshal.ReadInt32(lParam, 4);
+                                // 双击间隔按事件自带的时刻算（MSLLHOOKSTRUCT.time），不按收到处理的时刻：
+                                // 被碰醒那一刻线程正卡在关屏调用里，第二下可能晚将近两秒才轮到处理。
+                                uint t = unchecked((uint)Marshal.ReadInt32(lParam, 16));
+                                uint gap = unchecked(t - lastClickTime);
+                                bool near = Math.Abs(x - lastClickX) <= 8 && Math.Abs(y - lastClickY) <= 8;
+                                bool quick = lastClickSeen && gap <= (uint)Native.GetDoubleClickTime();
+                                lastClickTime = t; lastClickX = x; lastClickY = y; lastClickSeen = true;
+                                if (quick && near)
+                                {
+                                    WakeFromGuard("double click");
+                                    return (IntPtr)1;
+                                }
+                            }
+                            return (IntPtr)1;                        // 其余物理鼠标事件一律不给系统
+                        }
+                    }
+                }
+                catch { }
+                return Native.CallNextHookEx(llMouseHook, nCode, wParam, lParam);
             }
 
             /// <summary>写显示器亮度这条能力已经停用，留着空壳只为不改动周边代码。</summary>
@@ -376,6 +482,12 @@ namespace QuietScreen
                         if (msg == 0x0100 || msg == 0x0104)   // WM_KEYDOWN / WM_SYSKEYDOWN
                         {
                             int vk = Marshal.ReadInt32(lParam);
+                            if (guarded)
+                            {
+                                // 守屏期间：按键盘任意键 = 明确想醒（键盘本来就能唤醒显示器）
+                                WakeFromGuard("key 0x" + vk.ToString("X2"));
+                                return Native.CallNextHookEx(llHook, nCode, wParam, lParam);
+                            }
                             if (vk == 0x50)                    // P
                             {
                                 bool ctrl = (Native.GetAsyncKeyState(0x11) & 0x8000) != 0
@@ -417,6 +529,15 @@ namespace QuietScreen
 
                     PollHotkey();
                     if (Volatile.Read(ref closeRequested) != 0) { CloseAll(); return; }
+
+                    // 守屏期间被意外弄亮：面板起来有一小段延迟，这几秒里每 ~240ms 补一刀关屏，
+                    // 把亮着的时间压到最短（遮罩全程盖着，露不出桌面）
+                    if (guarded && lastWakeAt != DateTime.MinValue
+                        && (DateTime.UtcNow - lastWakeAt).TotalSeconds < 3.0
+                        && (watchTicks % 4) == 0)
+                    {
+                        Native.MonitorOff(sink.Handle);
+                    }
 
                     // 请系统关屏后 3 秒还没收到「显示器已关」的回报：改用全屏纯黑兜底，
                     // 别让桌面上真东西露在外面。
@@ -463,6 +584,7 @@ namespace QuietScreen
             internal void Dismiss(string reason)
             {
                 if (Interlocked.Exchange(ref closeRequested, 1) == 1) return;
+                guarded = false;
                 Log.I("blank: dismiss (" + reason + ")");
                 Post(CloseAll);
             }

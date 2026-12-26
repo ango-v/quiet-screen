@@ -536,7 +536,7 @@ namespace QuietScreen
             base.OnFormClosing(e);
         }
 
-        /// <summary>随时进出息屏：请系统关闭显示器，任何键鼠输入即亮。</summary>
+        /// <summary>随时进出息屏：请系统关闭显示器，鼠标碰不亮，双击或按任意键醒。</summary>
         public void TogglePrivacy()
         {
             try

@@ -263,5 +263,14 @@ namespace QuietScreen
             }
             catch { return -1; }
         }
+
+        // ---- 息屏守护：双击判定 + 合成输入 ----
+        [DllImport("user32.dll")]
+        public static extern int GetDoubleClickTime();
+
+        [DllImport("user32.dll")]
+        public static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extraInfo);
+
+        public const uint MOUSEEVENTF_MOVE = 0x0001;
     }
 }
