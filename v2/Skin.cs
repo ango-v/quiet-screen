@@ -408,8 +408,8 @@ namespace QuietScreen
             TextC(g, s, f, fg, r);
         }
 
-        /// <summary>分段控件。</summary>
-        public static void Seg(Graphics g, RectangleF r, string[] items, int sel, bool orangeTheme)
+        /// <summary>分段控件。running 不为空时，对应分段文字后面点一颗主题色小圆点（表示那边有倒计时在跑）。</summary>
+        public static void Seg(Graphics g, RectangleF r, string[] items, int sel, bool orangeTheme, bool[] running = null)
         {
             Theme.Fill(g, r, r.Height / 2f, Night > .5f ? C(46, 42, 62) : C(236, 237, 244));
             float w = r.Width / items.Length;
@@ -421,7 +421,16 @@ namespace QuietScreen
             {
                 RectangleF tr = new RectangleF(r.X + w * i, r.Y, w, r.Height);
                 Color c = i == sel ? (orangeTheme ? Acc1 : Ink) : Ink2;
-                TextC(g, items[i], i == sel ? FB(13f) : F(13f), c, tr);
+                Font f = i == sel ? FB(13f) : F(13f);
+                TextC(g, items[i], f, c, tr);
+                if (running != null && i < running.Length && running[i])
+                {
+                    SizeF sz = g.MeasureString(items[i], f, 400, StringFormat.GenericTypographic);
+                    float d = Dpi.F(4.5f);
+                    float dx = tr.X + tr.Width / 2f + sz.Width / 2f + Dpi.F(4);
+                    using (SolidBrush b = new SolidBrush(Acc1))
+                        g.FillEllipse(b, dx, tr.Y + tr.Height / 2f - d / 2f, d, d);
+                }
             }
         }
     }

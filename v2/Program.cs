@@ -111,6 +111,16 @@ namespace QuietScreen
             // 纯渲染自检：截一张界面图后退出（不依赖鼠标操作）
             int autoSec0 = IntArg(args, "--auto=");
             string shot = StrArg(args, "--shot=");
+            // 两条倒计时并存自检：--auto-both=息屏秒数,关机秒数
+            int autoBothA = -1, autoBothB = -1;
+            string autoBoth = StrArg(args, "--auto-both=");
+            if (autoBoth != null)
+            {
+                int ci = autoBoth.IndexOf(',');
+                if (ci <= 0 || !int.TryParse(autoBoth.Substring(0, ci), out autoBothA)
+                    || !int.TryParse(autoBoth.Substring(ci + 1), out autoBothB))
+                    autoBothA = autoBothB = -1;
+            }
             if (shot != null)
             {
                 // 截图前先把公网信息拉一次，免得截出来一片「未查询」
@@ -160,7 +170,19 @@ namespace QuietScreen
                     f.Go(1);
                     f.SelfTestHover(hmShot - 1);
                 }
-                if (autoSec0 > 0)
+                if (autoBothA > 0 && autoBothB > 0)
+                {
+                    System.Windows.Forms.Timer ab = new System.Windows.Forms.Timer();
+                    ab.Interval = 400;
+                    ab.Tick += delegate
+                    {
+                        ab.Stop();
+                        ab.Dispose();
+                        f.SelfTestCountdownBoth(autoBothA, autoBothB);
+                    };
+                    ab.Start();
+                }
+                else if (autoSec0 > 0)
                 {
                     System.Windows.Forms.Timer a = new System.Windows.Forms.Timer();
                     a.Interval = 400;
@@ -261,7 +283,7 @@ namespace QuietScreen
 
             // 倒计时自检：走真实"开始倒计时"路径（配合 --dry-run 不真的黑屏/关机）。
             // 带上 --page=N 会在倒计时开始后切走，用来验证「离开定时页到点仍然执行」。
-            if (autoSec > 0)
+            if (autoSec > 0 || (autoBothA > 0 && autoBothB > 0))
             {
                 ShellForm f = new ShellForm();
                 f.Show();
@@ -271,7 +293,8 @@ namespace QuietScreen
                 {
                     auto.Stop();
                     auto.Dispose();
-                    f.SelfTestCountdown(autoSec);
+                    if (autoBothA > 0 && autoBothB > 0) f.SelfTestCountdownBoth(autoBothA, autoBothB);
+                    else f.SelfTestCountdown(autoSec);
                     if (pageArg > 0)
                     {
                         System.Windows.Forms.Timer go = new System.Windows.Forms.Timer();

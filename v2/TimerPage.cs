@@ -26,10 +26,12 @@ namespace QuietScreen
         DateTime lastClickStamp = DateTime.MinValue;
         int lastClickCol = -1;
 
-        // 运行状态
-        public bool Running;
-        DateTime deadline;
-        int lastSec = -1;
+        // 运行状态：息屏 / 关机 各一条倒计时，互不排斥——关机在倒计时时照样能再约一条息屏
+        readonly bool[] run = new bool[2];
+        readonly DateTime[] deadline = new DateTime[2];
+        readonly int[] lastSec = new int[] { -1, -1 };
+        readonly bool[] segDots = new bool[2];
+        int shownMode = -1;       // 悬浮窗眼下显示的是哪一条
         string error;
         DateTime errorStamp = DateTime.MinValue;
         float shakeOff;
@@ -44,8 +46,14 @@ namespace QuietScreen
 
         public TimerPage()
         {
-            pos[0] = AppState.H; pos[1] = AppState.M; pos[2] = AppState.S;
+            LoadWheel();
         }
+
+        /// <summary>当前选中的模式是否在倒计时（按钮、滚轮、提示都只看这一条）。</summary>
+        public bool Running { get { return run[AppState.Mode]; } }
+
+        /// <summary>任意一条倒计时在跑（切去别的页也要继续走）。</summary>
+        public bool AnyRunning { get { return run[0] || run[1]; } }
 
         public override void Layout()
         {
@@ -90,7 +98,9 @@ namespace QuietScreen
         // ---------------- 分段 ----------------
         void DrawSeg(Graphics g)
         {
-            Skin.Seg(g, rSeg, new string[] { "息屏", "关机" }, AppState.Mode, AppState.Mode == 1);
+            segDots[0] = run[0];
+            segDots[1] = run[1];
+            Skin.Seg(g, rSeg, new string[] { "息屏", "关机" }, AppState.Mode, AppState.Mode == 1, segDots);
         }
 
         // ---------------- 滚轮 ----------------
@@ -118,9 +128,9 @@ namespace QuietScreen
                 // 倒计时期间表盘直接显示「剩余」，跟按钮、悬浮窗是同一个数；
                 // 否则表盘停在设定值、按钮在走，看起来就像对不上。
                 double p;
-                if (Running)
+                if (run[AppState.Mode])
                 {
-                    int rem = Remaining();
+                    int rem = Remaining(AppState.Mode);
                     p = c == 0 ? rem / 3600 : (c == 1 ? (rem % 3600) / 60 : rem % 60);
                 }
                 else p = pos[c];
@@ -213,6 +223,12 @@ namespace QuietScreen
                 Skin.TextC(g, "倒计时进行中 · 点下方按钮可取消", Skin.F(11.5f), Skin.Ink3, rHint);
                 return;
             }
+            if (run[1 - AppState.Mode])
+            {
+                Skin.TextC(g, (AppState.Mode == 0 ? "关机" : "息屏") + "倒计时进行中 · 这里也可以再约一条",
+                    Skin.F(11.5f), Skin.Ink3, rHint);
+                return;
+            }
             Skin.TextC(g, "双击数字可直接键入 · 拖动或滚动调节 · 滚动首尾相连",
                 Skin.F(11.5f), Skin.Ink3, rHint);
         }
@@ -256,10 +272,10 @@ namespace QuietScreen
                 g.FillPath(b, p);
 
             string label;
-            if (Running)
+            if (run[AppState.Mode])
             {
-                int rem = Remaining();
-                label = "取消倒计时 · " + (rem / 60).ToString("00") + ":" + (rem % 60).ToString("00");
+                int rem = Remaining(AppState.Mode);
+                label = "取消倒计时 · " + Clock(rem);
             }
             else label = AppState.Mode == 1 ? "开始倒计时 · 关机" : "开始倒计时 · " + AfterShort();
 
@@ -297,14 +313,31 @@ namespace QuietScreen
             }
         }
 
+        /// <summary>秒数 → mm:ss（超过一小时按总分钟数显示，和原来的按钮一致）。</summary>
+        static string Clock(int sec)
+        {
+            if (sec < 0) sec = 0;
+            return (sec / 60).ToString("00") + ":" + (sec % 60).ToString("00");
+        }
+
         void DrawStatus(Graphics g)
         {
             float cx = rStatus.X + rStatus.Width / 2f;
             string s;
             Color dot;
-            if (Running)
+            if (run[0] && run[1])
             {
-                s = "倒计时中 · " + (AppState.Mode == 1 ? "到点关机" : AfterLabel(true));
+                s = "倒计时中 · 息屏 " + Clock(Remaining(0)) + " · 关机 " + Clock(Remaining(1));
+                dot = Skin.Acc1;
+            }
+            else if (run[0])
+            {
+                s = "倒计时中 · " + AfterLabel(true);
+                dot = Skin.Acc1;
+            }
+            else if (run[1])
+            {
+                s = "倒计时中 · 到点关机";
                 dot = Skin.Acc1;
             }
             else if (Blanker.Active)
@@ -332,9 +365,7 @@ namespace QuietScreen
         {
             if (rSeg.Contains(p))
             {
-                if (Running) return;
-                AppState.Mode = p.X < rSeg.X + rSeg.Width / 2f ? 0 : 1;
-                AppState.Save();
+                SetMode(p.X < rSeg.X + rSeg.Width / 2f ? 0 : 1);
                 return;
             }
 
@@ -478,26 +509,40 @@ namespace QuietScreen
             }
             else shakeOff = 0;
 
-            // 倒计时
-            if (Running)
+            // 倒计时：两条各走各的
+            for (int m = 0; m < 2; m++)
             {
-                int rem = Remaining();
-                if (rem != lastSec)
+                if (!run[m]) continue;
+                int rem = Remaining(m);
+                if (rem != lastSec[m])
                 {
-                    lastSec = rem;
-                    if (cd != null) cd.SetState(rem, AppState.Mode);
+                    lastSec[m] = rem;
+                    SyncFloating(false);
                     // 表盘在走秒，这里主动要一帧（Busy 为 false，不然画面会停在开始那一刻）
                     Host.Redraw();
                 }
-                if (rem <= 0) FinishCountdown();
+                if (rem <= 0) FinishCountdown(m);
             }
+
+            // 息屏接管屏幕时悬浮窗让位；醒来后还有倒计时在跑就接着显示
+            bool wantCd = AnyRunning && !Blanker.Active;
+            if (cd == null ? wantCd : cd.Visible != wantCd) SyncFloating(wantCd);
         }
 
-        int Remaining()
+        int Remaining(int m)
         {
-            double s = (deadline - DateTime.Now).TotalSeconds;
+            double s = (deadline[m] - DateTime.Now).TotalSeconds;
             if (s < 0) return 0;
             return (int)Math.Ceiling(s);
+        }
+
+        /// <summary>两条都在跑时，悬浮窗显示最早到点的那条。</summary>
+        int PrimaryMode()
+        {
+            int pm = -1;
+            for (int m = 0; m < 2; m++)
+                if (run[m] && (pm < 0 || deadline[m] < deadline[pm])) pm = m;
+            return pm;
         }
 
         int WheelColumn(PointF p)
@@ -581,11 +626,11 @@ namespace QuietScreen
 
         public void ToggleRun()
         {
-            if (Running) { CancelCountdown(true); return; }
+            if (run[AppState.Mode]) { CancelOne(AppState.Mode, true); return; }
             StartCountdown();
         }
 
-        /// <summary>自检用：按秒数设定并立刻开始。</summary>
+        /// <summary>自检用：按秒数设定并立刻开始（当前选中的模式）。</summary>
         public void StartWith(int seconds)
         {
             if (seconds < 0) seconds = 0;
@@ -593,6 +638,58 @@ namespace QuietScreen
             pos[1] = (seconds % 3600) / 60;
             pos[2] = seconds % 60;
             StartCountdown();
+        }
+
+        /// <summary>自检用：当前模式先开一条，切到另一模式再开一条，最后切回原模式（验证两条能并存）。</summary>
+        public void StartTwoForTest(int a, int b)
+        {
+            int orig = AppState.Mode;
+            StartWith(a);
+            SetMode(1 - orig);
+            StartWith(b);
+            SetMode(orig);
+        }
+
+        /// <summary>切换息屏 / 关机。倒计时进行中照样能切——切过去就能给另一个模式再约一条。</summary>
+        public void SetMode(int m)
+        {
+            m = m == 1 ? 1 : 0;
+            if (m == AppState.Mode) return;
+            if (editCol >= 0) CommitEdit();
+            StashWheel();
+            AppState.Mode = m;
+            LoadWheel();
+            AppState.Save();
+            error = null;
+            Host.Redraw();
+        }
+
+        /// <summary>把滚轮当前读数记到当前模式名下（滚轮位置是共用的，两个模式各存各的时间）。</summary>
+        void StashWheel()
+        {
+            if (AppState.Mode == 1) { AppState.H1 = Val(0); AppState.M1 = Val(1); AppState.S1 = Val(2); }
+            else { AppState.H = Val(0); AppState.M = Val(1); AppState.S = Val(2); }
+        }
+
+        /// <summary>按当前模式把设定时间装回滚轮。</summary>
+        void LoadWheel()
+        {
+            if (AppState.Mode == 1) { pos[0] = AppState.H1; pos[1] = AppState.M1; pos[2] = AppState.S1; }
+            else { pos[0] = AppState.H; pos[1] = AppState.M; pos[2] = AppState.S; }
+            for (int c = 0; c < 3; c++)
+            {
+                target[c] = pos[c];
+                targetOn[c] = false;
+                vel[c] = 0;
+            }
+        }
+
+        /// <summary>模式被外部改过（比如截图自检的 --shot-mode）后，把滚轮重新对上。</summary>
+        public void SyncMode()
+        {
+            editCol = -1;
+            editBuf = "";
+            LoadWheel();
         }
 
         /// <summary>自检用：持续给秒列一个速度，模拟「拖数字」时的逐帧重绘。</summary>
@@ -607,6 +704,7 @@ namespace QuietScreen
 
         void StartCountdown()
         {
+            int m = AppState.Mode;
             int total = Val(0) * 3600 + Val(1) * 60 + Val(2);
             if (total <= 0)
             {
@@ -614,7 +712,7 @@ namespace QuietScreen
                 errorStamp = DateTime.Now;
                 return;
             }
-            AppState.H = Val(0); AppState.M = Val(1); AppState.S = Val(2);
+            StashWheel();
             AppState.Save();
 
             // 把滚轮内部位置收敛回 0..max（显示值不变），避免「转了好几圈」的残留值
@@ -625,25 +723,53 @@ namespace QuietScreen
                 vel[c] = 0;
             }
 
-            deadline = DateTime.Now.AddSeconds(total);
-            lastSec = -1;
-            Running = true;
+            deadline[m] = DateTime.Now.AddSeconds(total);
+            lastSec[m] = -1;
+            run[m] = true;
 
-            Power.KeepAwake(true);
+            SyncPower();
+            SyncFloating(true);
+            Host.Redraw();
+        }
 
-            if (cd == null)
+        /// <summary>只要还有一条在跑就别让系统睡；两条都停了才松开。</summary>
+        void SyncPower()
+        {
+            Power.KeepAwake(AnyRunning);
+        }
+
+        /// <summary>
+        /// 右下角悬浮倒计时：跟着最早到点的那条走；息屏接管屏幕期间（关屏 / 盖遮罩）让位，
+        /// 醒来后如果还有并行的倒计时在跑，再接着显示。
+        /// </summary>
+        void SyncFloating(bool place)
+        {
+            if (cd == null && AnyRunning)
             {
                 cd = new CountdownWindow();
-                cd.CancelRequested += delegate { CancelCountdown(true); };
+                cd.CancelRequested += delegate
+                {
+                    int m = shownMode >= 0 ? shownMode : PrimaryMode();
+                    CancelOne(m, true);
+                };
             }
-            cd.SetState(total, AppState.Mode);
-            cd.PlaceBottomRight();
-            // 主屏被让给全屏游戏时，悬浮窗要跟主界面去同一块屏
-            Rectangle wa = ShellForm.TargetWorkArea();
-            cd.Location = new Point(wa.Right - cd.Width - 24, wa.Bottom - cd.Height - 24);
-            cd.ShowNoActivate();
-
-            Host.Redraw();
+            bool show = AnyRunning && !Blanker.Active;
+            if (!show)
+            {
+                if (cd != null && cd.Visible) { cd.Hide(); Log.I("floating: hide"); }
+                return;
+            }
+            int pm = PrimaryMode();
+            shownMode = pm;
+            cd.SetState(Remaining(pm), pm);
+            if (place || !cd.Visible)
+            {
+                cd.ShowNoActivate();
+                // 主屏被让给全屏游戏时，悬浮窗要跟主界面去同一块屏
+                Rectangle wa = ShellForm.TargetWorkArea();
+                cd.Location = new Point(wa.Right - cd.Width - 24, wa.Bottom - cd.Height - 24);
+                Log.I("floating: show mode=" + pm + " rem=" + Remaining(pm) + " place=" + place);
+            }
         }
 
         /// <summary>
@@ -652,16 +778,35 @@ namespace QuietScreen
         /// </summary>
         public void CheckFinish()
         {
-            if (!Running) return;
-            if (Remaining() <= 0) FinishCountdown();
+            if (!AnyRunning) return;
+            for (int m = 0; m < 2; m++)
+                if (run[m] && Remaining(m) <= 0) FinishCountdown(m);
         }
 
+        /// <summary>把两条倒计时都停掉（关窗退出时用）。</summary>
         public void CancelCountdown(bool userAction)
         {
-            if (!Running) return;
-            Running = false;
-            Power.KeepAwake(false);
-            if (cd != null) cd.Hide();
+            bool any = AnyRunning;
+            run[0] = false;
+            run[1] = false;
+            SyncPower();
+            SyncFloating(false);
+            if (userAction && any)
+            {
+                error = "已取消";
+                errorStamp = DateTime.Now;
+            }
+            if (any) Host.Redraw();
+        }
+
+        /// <summary>只取消指定的那一条（息屏 / 关机 互不牵连）。</summary>
+        void CancelOne(int m, bool userAction)
+        {
+            if (m < 0 || m > 1 || !run[m]) return;
+            run[m] = false;
+            shownMode = -1;
+            SyncPower();
+            SyncFloating(false);   // 另一条还在跑的话，悬浮窗立刻换过去
             if (userAction)
             {
                 error = "已取消";
@@ -670,29 +815,35 @@ namespace QuietScreen
             Host.Redraw();
         }
 
-        void FinishCountdown()
+        void FinishCountdown(int m)
         {
-            Running = false;
-            if (cd != null) cd.Hide();
-            Power.KeepAwake(false);
+            run[m] = false;
+            shownMode = -1;
+            SyncPower();
 
             if (Program.DryRun)
             {
-                Log.I("countdown finished (dry-run, mode=" + AppState.Mode + ")");
+                Log.I("countdown finished (dry-run, mode=" + m + ")");
                 error = "演练：已到点（未执行）";
                 errorStamp = DateTime.Now;
+                SyncFloating(false);
+                Host.Redraw();
                 return;
             }
 
-            if (AppState.Mode == 1)
+            if (m == 1)
             {
+                Log.I("countdown finished: shutdown");
+                SyncFloating(false);
                 DoShutdown();
             }
             else
             {
                 // 到点息屏：请系统关闭显示器，背光真正熄灭；鼠标碰不亮，双击或按任意键醒
+                Log.I("countdown finished: blank");
                 Host.Hide();
                 Blanker.Start(AppState.After, AppState.BgImage);
+                SyncFloating(false);   // 息屏接管屏幕，悬浮窗先让位
             }
             Host.Redraw();
         }
@@ -703,13 +854,13 @@ namespace QuietScreen
             {
                 Process p = new Process();
                 p.StartInfo.FileName = "shutdown.exe";
-                p.StartInfo.Arguments = "/s /t 60 /c \"静屏：定时关机，60 秒内可取消\"";
+                p.StartInfo.Arguments = "/s /t 0";
                 p.StartInfo.UseShellExecute = false;
                 p.StartInfo.CreateNoWindow = true;
                 p.Start();
-                error = "60 秒后关机 · 期间点按钮可取消";
+                error = "已到点 · 正在关机";
                 errorStamp = DateTime.Now;
-                Log.I("shutdown scheduled");
+                Log.I("shutdown now");
             }
             catch (Exception ex)
             {

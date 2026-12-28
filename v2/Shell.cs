@@ -459,7 +459,12 @@ namespace QuietScreen
                 if (ShotWide) SetExpanded(true);
                 if (ShotSizeW > 0 && ShotSizeH > 0)
                     ClientSize = new Size(Dpi.I(ShotSizeW), Dpi.I(ShotSizeH));
-                if (ShotMode >= 0) { AppState.Mode = ShotMode; }
+                if (ShotMode >= 0)
+                {
+                    AppState.Mode = ShotMode;
+                    TimerPage tpShot = Pages[0] as TimerPage;
+                    if (tpShot != null) tpShot.SyncMode();   // 滚轮按模式各记各的时间，切模式要重新装
+                }
                 if (ShotTheme >= 0) { Skin.SetNight(ShotTheme == 1); NightAnim = Skin.Night; }
                 if (!string.IsNullOrEmpty(ShotSkin)) { Skin.SetSkin(ShotSkin); AppState.Skin = Skin.Name; }
                 if (ShotPath.IndexOf("perf") >= 0)
@@ -913,6 +918,13 @@ namespace QuietScreen
             if (t != null) t.StartWith(seconds);
         }
 
+        /// <summary>自检：息屏、关机各开一条，验证两条倒计时能并存。</summary>
+        public void SelfTestCountdownBoth(int a, int b)
+        {
+            TimerPage t = Pages[0] as TimerPage;
+            if (t != null) t.StartTwoForTest(a, b);
+        }
+
         /// <summary>拖动压测用：每帧让秒列滚一格，模拟拖动时的持续重绘。</summary>
         public bool SpinMode;
 
@@ -978,7 +990,7 @@ namespace QuietScreen
             if (Cur != 0)
             {
                 TimerPage tp = Pages[0] as TimerPage;
-                if (tp != null && tp.Running) tp.OnTick();
+                if (tp != null && tp.AnyRunning) tp.OnTick();
             }
             if (SpinMode) SelfTestSpin();
 

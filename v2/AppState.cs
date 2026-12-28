@@ -8,14 +8,15 @@ namespace QuietScreen
     static class AppState
     {
         /// <summary>界面显示的版本号。改这里的时候，v2\Version.cs 的 AssemblyVersion 必须同步。</summary>
-        public const string Version = "2.15.10";
+        public const string Version = "2.15.11";
         public static DateTime BootAt;
 
         public static int Mode = 0;          // 0 熄屏 / 1 关机
         public static int After = 0;         // 0 黑屏遮罩 / 1 熄屏（背光归零） / 2 图屏
         public static bool Night = false;    // 深夜模式
         public static string Skin = "purple"; // purple / orange / green / blue / pink
-        public static int H, M, S;           // 定时值
+        public static int H, M, S;           // 定时值（息屏）
+        public static int H1, M1, S1;        // 定时值（关机）：两条倒计时各记各的时间，互不覆盖
         public static bool AutoOffOnTransfer = false;
         public static bool AutoStart = false;
         public static bool Guard = true;     // 关掉主界面后仍留一个小进程守着呼出热键
@@ -34,6 +35,7 @@ namespace QuietScreen
                 if (!File.Exists(FilePath)) return;
                 string[] lines = File.ReadAllLines(FilePath, Encoding.UTF8);
                 int afterOn = -1;
+                int h1 = -1, m1 = -1, s1 = -1;
                 for (int i = 0; i < lines.Length; i++)
                 {
                     string ln = lines[i].Trim();
@@ -47,6 +49,9 @@ namespace QuietScreen
                     else if (k == "h") H = n;
                     else if (k == "m") M = n;
                     else if (k == "s") S = n;
+                    else if (k == "h1") h1 = n;
+                    else if (k == "m1") m1 = n;
+                    else if (k == "s1") s1 = n;
                     else if (k == "after") afterOn = n;
                     else if (k == "night") Night = n != 0;
                     else if (k == "skin") Skin = v;
@@ -65,6 +70,10 @@ namespace QuietScreen
                 if (H < 0) H = 0; if (H > 23) H = 23;
                 if (M < 0) M = 0; if (M > 59) M = 59;
                 if (S < 0) S = 0; if (S > 59) S = 59;
+                // 旧配置里没有关机那组时间：沿用息屏的设定，不强行给 0
+                H1 = h1 >= 0 ? h1 : H; if (H1 > 23) H1 = 23;
+                M1 = m1 >= 0 ? m1 : M; if (M1 > 59) M1 = 59;
+                S1 = s1 >= 0 ? s1 : S; if (S1 > 59) S1 = 59;
             }
             catch (Exception ex) { Log.I("settings load: " + ex.Message); }
         }
@@ -78,6 +87,9 @@ namespace QuietScreen
                 sb.AppendLine("h=" + H);
                 sb.AppendLine("m=" + M);
                 sb.AppendLine("s=" + S);
+                sb.AppendLine("h1=" + H1);
+                sb.AppendLine("m1=" + M1);
+                sb.AppendLine("s1=" + S1);
                 sb.AppendLine("after=" + After);
                 sb.AppendLine("night=" + (Night ? 1 : 0));
                 sb.AppendLine("skin=" + Skin);
