@@ -170,6 +170,22 @@ namespace QuietScreen
                     f.Go(1);
                     f.SelfTestHover(hmShot - 1);
                 }
+                // 性能卡片自检：--perfhover=1|2|3 悬停；--perfclick=1|2|3 走一遍真实点击跳转
+                int perfHover = IntArg(args, "--perfhover=");
+                int perfClick = IntArg(args, "--perfclick=");
+                if (perfHover > 0 || perfClick > 0)
+                {
+                    System.Windows.Forms.Timer hv = new System.Windows.Forms.Timer();
+                    hv.Interval = 700;
+                    hv.Tick += delegate
+                    {
+                        hv.Stop();
+                        hv.Dispose();
+                        if (perfClick > 0) f.SelfTestPerfClick(perfClick);
+                        else f.SelfTestPerfHover(perfHover);
+                    };
+                    hv.Start();
+                }
                 if (autoBothA > 0 && autoBothB > 0)
                 {
                     System.Windows.Forms.Timer ab = new System.Windows.Forms.Timer();

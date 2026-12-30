@@ -97,10 +97,44 @@ namespace QuietScreen
         public override bool HandAt(PointF p)
         {
             if (rSub.Contains(p)) return true;
-            if (sub == 1) return false;
+            if (sub == 1) return perf.HitFilter(p) > 0;
             for (int i = 0; i < 4; i++)
                 if (rChip[i].Width > 0 && rChip[i].Contains(p)) return true;
             return rKill.Contains(p) || rList.Contains(p);
+        }
+
+        public override void OnMove(PointF p)
+        {
+            if (sub == 1) perf.SetHover(p);
+        }
+
+        /// <summary>从性能卡片跳到进程列表并按那一列排序（1 CPU / 2 内存 / 3 磁盘）。</summary>
+        void JumpToProc(int f)
+        {
+            filter = f;
+            sub = 0;
+            selected = -1;
+            lastRow = -1;
+            Scroll = 0;
+            ScrollMax = 0;
+            perf.ClearHover();
+            Probe.PerfActive = false;
+        }
+
+        /// <summary>自检用：点亮性能页某张可点卡片的悬停态。</summary>
+        public void SelfTestPerfHover(int code)
+        {
+            sub = 1;
+            perf.SelfTestHover(code);
+        }
+
+        /// <summary>自检用：照真实点击的路子（OnDown 命中测试）点一下某张可点卡片。</summary>
+        public void SelfTestPerfClick(int code)
+        {
+            sub = 1;
+            perf.SelfTestHover(code);
+            PointF c = perf.CenterOf(code);
+            if (c.X > -9000f) OnDown(c);
         }
 
         /// <summary>列表数据每秒刷一次，没有逐帧动画，不必 60fps 空转。</summary>
@@ -224,10 +258,16 @@ namespace QuietScreen
                     Scroll = 0;
                     ScrollMax = 0;
                     Probe.PerfActive = (sub == 1);
+                    if (sub == 0) perf.ClearHover();
                 }
                 return;
             }
-            if (sub == 1) return;
+            if (sub == 1)
+            {
+                int f = perf.HitFilter(p);
+                if (f > 0) JumpToProc(f);
+                return;
+            }
 
             float x = rChips.X;
             for (int i = 0; i < ChipNames.Length; i++)

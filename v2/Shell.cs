@@ -911,6 +911,22 @@ namespace QuietScreen
             if (m != null) m.SelfTestHover(i);
         }
 
+        /// <summary>自检：点亮性能页某张可点卡片的悬停态（1 CPU / 2 内存 / 3 磁盘）。</summary>
+        public void SelfTestPerfHover(int code)
+        {
+            ProcessPage p = Pages[2] as ProcessPage;
+            if (p != null) p.SelfTestPerfHover(code);
+            Redraw();
+        }
+
+        /// <summary>自检：照真实点击的路子（OnDown）点一下性能页的某张卡。</summary>
+        public void SelfTestPerfClick(int code)
+        {
+            ProcessPage p = Pages[2] as ProcessPage;
+            if (p != null) p.SelfTestPerfClick(code);
+            Redraw();
+        }
+
         /// <summary>自检：直接走一遍"设定时间 → 开始倒计时"。</summary>
         public void SelfTestCountdown(int seconds)
         {

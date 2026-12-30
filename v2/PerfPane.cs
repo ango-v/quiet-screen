@@ -16,6 +16,41 @@ namespace QuietScreen
         DateTime lastPush = DateTime.MinValue;
         DateTime lastFrame = DateTime.MinValue;
 
+        // 可点卡片：点 CPU / 内存 / 磁盘 直接跳到「进程」子页并按那一列排序。
+        // 矩形是上一帧画出来的窗口坐标（已含滚动偏移），命中测试直接拿它比。
+        RectangleF hitCpu, hitMem, hitDiskFallback;
+        readonly List<RectangleF> hitDisks = new List<RectangleF>();
+        PointF hoverPt = new PointF(-9999f, -9999f);
+
+        /// <summary>悬停位置（窗口坐标），由 ProcessPage.OnMove 喂进来；用来点亮可点卡片。</summary>
+        public void SetHover(PointF p) { hoverPt = p; }
+        public void ClearHover() { hoverPt = new PointF(-9999f, -9999f); }
+
+        /// <summary>这一点落在哪张可跳转的卡片上：1 CPU / 2 内存 / 3 磁盘 / 0 不是。</summary>
+        public int HitFilter(PointF p)
+        {
+            if (hitCpu.Contains(p)) return 1;
+            if (hitMem.Contains(p)) return 2;
+            if (hitDiskFallback.Width > 0 && hitDiskFallback.Contains(p)) return 3;
+            for (int i = 0; i < hitDisks.Count; i++)
+                if (hitDisks[i].Contains(p)) return 3;
+            return 0;
+        }
+
+        /// <summary>某张可点卡片的中心点（要先画过一帧才有；自检用）。</summary>
+        public PointF CenterOf(int code)
+        {
+            RectangleF r = RectangleF.Empty;
+            if (code == 1) r = hitCpu;
+            else if (code == 2) r = hitMem;
+            else if (code == 3) r = hitDisks.Count > 0 ? hitDisks[0] : hitDiskFallback;
+            if (r.Width <= 0) return new PointF(-9999f, -9999f);
+            return new PointF(r.X + r.Width / 2f, r.Y + r.Height / 2f);
+        }
+
+        /// <summary>自检用：直接把悬停点放到某张可点卡片上。</summary>
+        public void SelfTestHover(int code) { hoverPt = CenterOf(code); }
+
         public bool Busy
         {
             get { return (DateTime.Now - lastFrame).TotalMilliseconds > 900; }
@@ -63,6 +98,10 @@ namespace QuietScreen
         public void Draw(Graphics g, RectangleF v, float scroll, out float scrollMax)
         {
             lastFrame = DateTime.Now;
+            hitCpu = RectangleF.Empty;
+            hitMem = RectangleF.Empty;
+            hitDiskFallback = RectangleF.Empty;
+            hitDisks.Clear();
             float x0 = v.X, w = v.Width;
             float y = v.Y - scroll;
             float gap = Dpi.F(12);
@@ -70,8 +109,12 @@ namespace QuietScreen
 
             // 第一行：CPU 大卡（占两份）+ 内存
             float hHero = Dpi.F(164);
-            DrawCpu(g, new RectangleF(x0, y, w3 * 2f + gap, hHero));
-            DrawMem(g, new RectangleF(x0 + w3 * 2f + gap * 2f, y, w3, hHero));
+            RectangleF rc = new RectangleF(x0, y, w3 * 2f + gap, hHero);
+            RectangleF rm = new RectangleF(x0 + w3 * 2f + gap * 2f, y, w3, hHero);
+            hitCpu = rc;
+            hitMem = rm;
+            DrawCpu(g, rc, rc.Contains(hoverPt));
+            DrawMem(g, rm, rm.Contains(hoverPt));
             y += hHero + gap;
 
             // 磁盘：三张一行
@@ -79,7 +122,9 @@ namespace QuietScreen
             List<Probe.DiskPerf> disks = SnapshotDisks();
             if (disks.Count == 0)
             {
-                DrawDiskFallback(g, new RectangleF(x0, y, w, hDisk));
+                RectangleF rfb = new RectangleF(x0, y, w, hDisk);
+                hitDiskFallback = rfb;
+                DrawDiskFallback(g, rfb, rfb.Contains(hoverPt));
                 y += hDisk + gap;
             }
             else
@@ -92,7 +137,9 @@ namespace QuietScreen
                     {
                         int i = rowStart + k;
                         float[] h = i < diskHist.Count ? diskHist[i] : new float[60];
-                        DrawDisk(g, new RectangleF(x0 + k * (cw + gap), y, cw, hDisk), disks[i], i, h);
+                        RectangleF rd = new RectangleF(x0 + k * (cw + gap), y, cw, hDisk);
+                        hitDisks.Add(rd);
+                        DrawDisk(g, rd, disks[i], i, h, rd.Contains(hoverPt));
                     }
                     y += hDisk + gap;
                 }
@@ -150,17 +197,20 @@ namespace QuietScreen
         // 大圆角 + 上浅下深的微渐变 + 极细描边 + 轻阴影；数字用细体大字号，
         // 颜色只落在负载胶囊和走势线上，主数值保持白（墨）色。
 
-        static void AppleCard(Graphics g, RectangleF r, float rad)
+        static void AppleCard(Graphics g, RectangleF r, float rad, bool hot = false)
         {
-            Theme.Shadow(g, r, rad, Skin.Night > .5f ? 44 : 18, Dpi.F(3f));
-            Color top = Skin.Night > .5f ? Theme.Mix(Skin.Card, Color.White, 0.055f) : Skin.Card;
+            Theme.Shadow(g, r, rad, Skin.Night > .5f ? (hot ? 62 : 44) : (hot ? 28 : 18), Dpi.F(hot ? 4f : 3f));
+            Color top = Skin.Night > .5f ? Theme.Mix(Skin.Card, Color.White, hot ? 0.09f : 0.056f) : Skin.Card;
             Color bot = Skin.Night > .5f ? Theme.Mix(Skin.Card, Color.Black, 0.16f) : Theme.Mix(Skin.Card, Color.Black, 0.012f);
             using (GraphicsPath p = Theme.Round(r, rad))
             using (LinearGradientBrush b = new LinearGradientBrush(
                 new RectangleF(r.X - 1, r.Y - 1, Math.Max(r.Width + 2, 2), Math.Max(r.Height + 2, 2)), top, bot, 90f))
                 g.FillPath(b, p);
-            Theme.Stroke(g, r, rad,
-                Skin.Night > .5f ? Color.FromArgb(22, 255, 255, 255) : Color.FromArgb(14, 17, 20, 34), 1f);
+            if (hot)
+                Theme.Stroke(g, r, rad, Color.FromArgb(180, Skin.Acc1), Dpi.F(1.4f));   // 悬停：主题色细描边，提示这张卡能点
+            else
+                Theme.Stroke(g, r, rad,
+                    Skin.Night > .5f ? Color.FromArgb(22, 255, 255, 255) : Color.FromArgb(14, 17, 20, 34), 1f);
         }
 
         void Chart(Graphics g, RectangleF r, float[] data, float floor, Color c, bool grid)
@@ -226,9 +276,9 @@ namespace QuietScreen
         }
 
         // ---------------- CPU（大卡） ----------------
-        void DrawCpu(Graphics g, RectangleF r)
+        void DrawCpu(Graphics g, RectangleF r, bool hot)
         {
-            AppleCard(g, r, Dpi.F(22));
+            AppleCard(g, r, Dpi.F(22), hot);
             float pad = Dpi.F(20);
             Skin.TextL(g, "CPU", Skin.F(11.5f), Skin.Ink3, new RectangleF(r.X + pad, r.Y + Dpi.F(16), Dpi.F(80), Dpi.F(15)));
             string name = Fit(g, Probe.CpuName, Skin.F(10.5f), r.Width * 0.44f);
@@ -254,9 +304,9 @@ namespace QuietScreen
         }
 
         // ---------------- 内存 ----------------
-        void DrawMem(Graphics g, RectangleF r)
+        void DrawMem(Graphics g, RectangleF r, bool hot)
         {
-            AppleCard(g, r, Dpi.F(22));
+            AppleCard(g, r, Dpi.F(22), hot);
             float pad = Dpi.F(18);
             Skin.TextL(g, "内存", Skin.F(11.5f), Skin.Ink3, new RectangleF(r.X + pad, r.Y + Dpi.F(16), Dpi.F(80), Dpi.F(15)));
             Skin.TextR(g, "共 " + Probe.MemTotalGB.ToString("0") + " GB", Skin.F(10.5f), Skin.Ink3,
@@ -272,9 +322,9 @@ namespace QuietScreen
         }
 
         // ---------------- 磁盘 ----------------
-        void DrawDisk(Graphics g, RectangleF r, Probe.DiskPerf d, int idx, float[] hist)
+        void DrawDisk(Graphics g, RectangleF r, Probe.DiskPerf d, int idx, float[] hist, bool hot)
         {
-            AppleCard(g, r, Dpi.F(20));
+            AppleCard(g, r, Dpi.F(20), hot);
             float pad = Dpi.F(16);
 
             Skin.TextL(g, Fit(g, DiskLabel(d.Name, idx), Skin.F(11f), r.Width - pad * 2), Skin.F(11f), Skin.Ink3,
@@ -302,9 +352,9 @@ namespace QuietScreen
             return "磁盘 " + idx + vols;
         }
 
-        void DrawDiskFallback(Graphics g, RectangleF r)
+        void DrawDiskFallback(Graphics g, RectangleF r, bool hot)
         {
-            AppleCard(g, r, Dpi.F(20));
+            AppleCard(g, r, Dpi.F(20), hot);
             float pad = Dpi.F(18);
             Skin.TextL(g, "磁盘", Skin.F(11.5f), Skin.Ink3, new RectangleF(r.X + pad, r.Y + Dpi.F(14), Dpi.F(120), Dpi.F(16)));
             Skin.TextL(g, "读 " + Probe.SpeedText(Probe.DiskReadBps) + " · 写 " + Probe.SpeedText(Probe.DiskWriteBps),

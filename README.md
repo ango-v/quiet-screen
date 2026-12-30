@@ -1,6 +1,6 @@
 # 静屏 QuietScreen
 
-282 KB 的 Windows 小工具，单文件，双击即用。
+283 KB 的 Windows 小工具，单文件，双击即用。
 
 - **传完自动关机**：网盘、Steam 挂着下，下载停了 5 分钟自动关机，留 60 秒可取消
 - **定时**：到点息屏（关闭显示器）、关机；两条可以同时各约一条
@@ -11,7 +11,7 @@
 
 ## 下载
 
-[**QuietScreen-2.15.11.exe**](https://github.com/ango-v/quiet-screen/releases/latest/download/QuietScreen-2.15.11.exe) · 282 KB · Windows 10 / 11
+[**QuietScreen-2.15.12.exe**](https://github.com/ango-v/quiet-screen/releases/latest/download/QuietScreen-2.15.12.exe) · 283 KB · Windows 10 / 11
 
 首次运行可能弹 SmartScreen，选"更多信息 → 仍要运行"。要结束系统进程或调硬件时，右键"以管理员身份运行"。`Ctrl + Shift + ~` 在任何窗口都能把它叫到前台，退出了也能按；点「×」主窗口退出，后台只留一个监听，不要就在设置里关掉。
 
@@ -50,7 +50,7 @@
 
 每行带应用自己的图标，按 CPU、内存、磁盘排序，双击复制进程名，选中后右键结束。
 
-顶上「进程 / 性能」两页切换：性能页是 CPU、内存、每块磁盘、每张网卡、显卡的占用卡片与波形，进这一页才采集。
+顶上「进程 / 性能」两页切换：性能页是 CPU、内存、每块磁盘、每张网卡、显卡的占用卡片与波形，进这一页才采集。鼠标移上 CPU、内存、磁盘卡片会亮起细描边——点一下就跳到进程列表，按那一列排好序。
 
 <p align="center"><img src="docs/screenshots/process.png" width="820"></p>
 
